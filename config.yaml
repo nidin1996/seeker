@@ -4,3 +4,7 @@ pipeline:
   fps: 10       # how often to process the latest frame (CLAUDE.md budget: 5-10 fps)
   width: 320    # processing size: frames are downscaled from 640x480 before any model
   height: 240
+
+stream:
+  fps: 5            # MJPEG debug view only; half the pipeline rate saves CPU
+  jpeg_quality: 70  # 0-100; 70 keeps a 320x240 frame around 10-15 KB and still readable
