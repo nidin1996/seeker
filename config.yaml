@@ -1,0 +1,6 @@
+# Seeker tracker settings (Raspberry Pi). Thresholds and detectors are added step by step.
+
+pipeline:
+  fps: 10       # how often to process the latest frame (CLAUDE.md budget: 5-10 fps)
+  width: 320    # processing size: frames are downscaled from 640x480 before any model
+  height: 240
