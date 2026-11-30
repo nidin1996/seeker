@@ -1,10 +1,18 @@
-# Seeker: study habit tracker (Phase 2 of AI Learning Lab)
+# Seeker: ADHD attention tracker (Phase 2 of AI Learning Lab)
 
-Seeker logs **attention** and **water-drinking** during my study sessions using two sources:
+I think I have ADHD. Seeker helps me see my own attention patterns (focus stretches, distraction, task-switching, hyperfocus, forgetting to drink) so I can understand them and build habits that work for me. It is a self-insight tool, **not a diagnosis**. Its data may be useful to bring to a doctor.
+
+Design principles that follow from this:
+- **Non-judgmental:** use neutral wording in reports and nudges ("you switched 14 times in 5 min", not "you were distracted"). Never score me as good or bad.
+- **Low friction:** it must work without me remembering to start or label things. Sessions can start automatically when I sit down.
+- **Gentle nudges:** few, short, and easy to snooze. Too many alerts become noise I'll ignore.
+- **Hyperfocus counts too:** long stretches with no breaks and no water are a pattern to surface, not a success.
+
+Seeker logs **attention** and **water-drinking** during my work and study sessions using two sources:
 1. **Camera layer (Raspberry Pi 4):** a USB webcam watches my desk.
-2. **Screen layer (Mac):** a screen grabber on my Mac works out what I'm looking at and sends only the *results* (small JSON, never images) to the Pi.
+2. **Activity layer (Mac):** a small agent on my Mac reads which apps are open, which one is in front, how many browser tabs are open, and how often I switch apps and tabs. It sends only these numbers and names (small JSON) to the Pi. **No screenshots or screen pixels are used anywhere.**
 
-The Pi combines both into events. For example, focused = eyes on the screen AND the screen shows study material.
+The Pi combines both into events. For example, focused = eyes on the screen AND the front app/tab is study material AND I'm not switching constantly.
 
 I'm building this to learn, so explain *why* when you choose a model, threshold or library.
 
@@ -15,18 +23,11 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - After the step, tell me exactly how to run its **Check**, then **stop and wait** for me to confirm it passed.
 - Keep each change small enough to read in a few minutes. If a step turns out bigger, split it and ask.
 
-## Git: commit every changed file
-- **Always commit after changing files: one commit per file**, so each file's history stays readable and easy to revert.
-- Message: short imperative summary naming the file and what changed, e.g. `tracker/capture.py: grab one frame into RAM`. Add a body that explains *why* when it isn't obvious.
-- Check `git status` first and stage only that file (`git add <file>`), never `git add -A`. Never commit the venv, `.env`, images or generated reports (see `.gitignore`).
-- If a change only makes sense with another file (e.g. a new module and its test), say so and commit them together.
-- **Don't push**: I push myself (`git push`).
-
 ## Environment
 - Project folder on the Pi: `~/seeker`
 - I develop over **VS Code Remote-SSH** from my Mac. Claude Code runs on the Pi inside that VS Code window.
-- Python virtual environment **`.seeker`** at `~/seeker/.seeker`: activate with `source ~/seeker/.seeker/bin/activate`. If it isn't there, run `which python` / ask me; don't create a new venv.
-- Install with `pip` inside that venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (MediaPipe needs it). Never add `opencv-python` or `opencv-python-headless`: they all install into the same `cv2/` folder and break each other.
+- Python virtual environment named **`seeker`**: activate with `source ~/seeker/seeker/bin/activate`. If it isn't there, run `which python` / ask me; don't create a new venv.
+- Install with `pip` inside that venv only. **`opencv-python` is already installed; don't reinstall it or add `opencv-python-headless`** (the two conflict).
 - No monitor on the Pi: never call `cv2.imshow` or open GUI windows. Debug views go through the MJPEG stream. VS Code forwards the port, so I open `http://localhost:8000/stream` on the Mac.
 - Don't run `sudo` or apt installs without asking me first.
 
@@ -41,20 +42,10 @@ The Pi has limited memory and nothing image-like may touch the disk.
 - **Measure every step:** report process RSS (`psutil`) and `free -m` before and after. RSS must not grow over a 5-minute run (no leaks).
 - Budget: processing 5–10 fps, CPU under about 70%, temperature under 75 °C (`vcgencmd measure_temp`).
 
-## Memory caps
-Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing all libraries (cv2, numpy, mediapipe, ncnn, fastapi, psutil) costs about 136 MB RSS.
-- **Tracker process (`tracker.main`): target RSS ≤ 512 MB, hard cap 1 GB.** Leaves ≥ 4.5 GB for the OS, VS Code Remote server and page cache.
-- **API process (`uvicorn tracker.api:app`), if run separately: RSS ≤ 256 MB.**
-- **Leak rule:** after 60 s warm-up, RSS may grow by at most 20 MB over a 5-minute run. Anything more is a leak to fix, not to cap.
-- **No swap:** swap used must stay at 0 during a run (`free -m`). Swapping means we're over budget.
-- **Enforce the hard cap** when running as a service: systemd `MemoryHigh=768M` and `MemoryMax=1G`. In code, `--stats` warns when RSS > 512 MB.
-- **Analytics buffers count too:** the in-memory `signals` batch (flushed every 5 s) must stay small, a few MB at most.
-- Rough per-item costs to budget with: 640x480 BGR frame ≈ 0.9 MB, 320x240 ≈ 0.23 MB; each model must be measured (RSS before/after load) when it's added.
-
 ## Architecture
 ```
 ~/seeker/
-  .seeker/              # venv (don't touch)
+  seeker/               # venv (don't touch)
   tracker/              # runs on the Pi
     capture.py          # camera thread -> single latest-frame slot, fps limit
     pipeline.py         # pulls latest frame, resizes into reused buffers, runs detectors
@@ -65,14 +56,12 @@ Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unus
       objects.py        # one YOLO-nano pass for bottle/cup/phone (NCNN), every Nth frame
       drinking.py       # bottle/cup near mouth + hand-to-mouth (objects + MediaPipe Hands)
     events.py           # debounce signals into events
-    fusion.py           # combine camera events + screen events
+    fusion.py           # combine camera events + Mac activity events
     store.py            # SQLite: events(ts, session_id, source, event, value, confidence)
     sessions.py         # start/stop study sessions
-    api.py              # FastAPI: /stream, /screen (POST), /sessions, /summary
+    api.py              # FastAPI: /stream, /activity (POST), /sessions, /summary
     main.py
   analytics/            # how well does detection work? (numbers only, see Analytics section)
-    README.md           # how to run each analytics tool + latest measured results
-    camera_warmup.py    # camera start-up timing: open, first frame, exposure settled (N rounds)
     signals.py          # per-frame numeric log: confidences, angles, EAR, latency, fps, RSS, temp
     labels.py           # ground truth: hotkey labeller in the terminal
     protocol.py         # scripted test runs: tells me what to do and when = automatic ground truth
@@ -81,11 +70,13 @@ Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unus
     report.py           # HTML report + metrics.json per run, appends to history.csv
     reports/            # generated reports (gitignored except history.csv)
   mac_agent/            # runs on the MAC, not the Pi (Claude writes it, I run it on the Mac)
-    agent.py            # screen grabber -> in-memory analysis -> POST JSON to the Pi
+    agent.py            # main loop: collect activity, classify, POST JSON to the Pi
+    apps.py             # open apps (NSWorkspace), front app, app-switch events
+    browsers.py         # tab count, active tab title + domain, tab switches (AppleScript)
+    classify.py         # app/domain/title keyword rules -> study | distraction | neutral
     config.yaml
   config.yaml           # Pi thresholds, fps, enabled detectors
   tests/                # pytest with synthetic arrays or fake timestamps, no stored images
-    README.md           # every test explained + latest pytest results (update when tests change)
 ```
 Each detector exposes `process(frame, ts) -> dict`, holds its model, and keeps no global state.
 
@@ -96,7 +87,7 @@ Every detector must be measurable. Analytics stores **numbers only**: no frames,
 
 **Ground truth (`labels` table):**
 - `protocol.py` runs scripted tests, e.g. "sit 60 s → leave for 30 s → return → look at lap 10 s → take 3 sips". It announces each action in the terminal (and with `say` on the Mac if available) and writes the true timeline itself.
-- `labels.py` is a hotkey labeller for real sessions: `a` away/back, `l` look-away start/end, `s` sip, `p` phone, `d` distraction on screen.
+- `labels.py` is a hotkey labeller for real sessions: `a` away/back, `l` look-away start/end, `s` sip, `p` phone, `d` distraction on the Mac.
 
 **Metrics (`metrics.py`), per detector:**
 | metric | what it tells me |
@@ -107,7 +98,9 @@ Every detector must be measurable. Analytics stores **numbers only**: no frames,
 | false alarms per hour | how annoying the nudges would be |
 | signal stats (mean, spread, % frames with no face) | is the raw signal stable? lighting problems? |
 | fps, processing ms p50/p95, RSS, temperature | is the Pi keeping up? |
-| screen layer: accuracy of `category` vs my labels | is the Mac classifier right? |
+| activity layer: `category` accuracy vs my labels | is the study/distraction classifier right? |
+| activity layer: counted vs real app/tab switches | does the agent catch every switch (poll interval fast enough)? |
+| activity layer: open apps / tabs vs reality | are app and tab counts correct per browser? |
 
 **Reports (`report.py`):** `python -m analytics.report <session_id>` writes `analytics/reports/<date>_<session>.html` (charts as inline SVG generated in memory, plus a signal timeline with labels and events overlaid) and `metrics.json`. It appends one row to `analytics/reports/history.csv` with git commit, config hash and the main metrics, so I can see whether a change made things better or worse.
 
@@ -115,16 +108,31 @@ Every detector must be measurable. Analytics stores **numbers only**: no frames,
 
 Also served at `GET /analytics/{session_id}` on the Pi.
 
-## Screen layer contract (Mac -> Pi)
-The Mac grabs the screen into memory, analyses it there and discards the pixels. It sends this to `POST http://<pi-host>:8000/screen` every 5 s:
+## Activity layer contract (Mac -> Pi)
+**How the Mac agent collects data (no screenshots):**
+- Open apps: `NSWorkspace.sharedWorkspace().runningApplications()` with a regular activation policy (pyobjc). No special permission needed.
+- Front app and app switches: listen for `NSWorkspaceDidActivateApplicationNotification`, which is event-driven so no switch is missed.
+- Browser tabs: AppleScript via `osascript`, polled every 2 s, only for browsers that are running:
+  - Safari, Google Chrome, Brave, Microsoft Edge, Arc: tab count per window, active tab title and URL
+  - Firefox has no AppleScript tab support: report `tabs: null` and use the window title only
+  - needs the macOS **Automation** permission per browser (System Settings → Privacy & Security → Automation)
+- A tab switch = the active tab of the front browser window changed between polls.
+- Privacy: send the **domain only** (e.g. `wikipedia.org`), never the full URL or page content; titles at most 200 characters, and the title can be switched off in config.
+
+**Payload**, sent to `POST http://<pi-host>:8000/activity` every 5 s and immediately on an app switch:
 ```json
-{"ts": 1764512345.2, "app": "Safari", "title": "Backpropagation - Wikipedia",
+{"ts": 1764512345.2,
+ "front_app": "Safari", "front_title": "Backpropagation - Wikipedia", "front_domain": "wikipedia.org",
+ "open_apps": 9, "open_tabs": {"Safari": 14, "Google Chrome": 6},
+ "app_switches": 3, "tab_switches": 7,
  "category": "study", "confidence": 0.8}
 ```
-`category` is one of `study | distraction | neutral | unknown`. No pixels, no OCR dumps, at most 200 characters of title.
+- `app_switches` / `tab_switches` = counts since the previous payload.
+- `category` is one of `study | distraction | neutral | unknown`, decided on the Mac from rules in `mac_agent/config.yaml` (app names, domains, title keywords).
+- If the Pi is unreachable, the agent keeps at most 100 payloads in memory and drops the oldest. Nothing is written to disk.
 
 ## Commands
-- Activate: `source ~/seeker/.seeker/bin/activate`
+- Activate: `source ~/seeker/seeker/bin/activate`
 - Tracker: `python -m tracker.main`
 - API: `uvicorn tracker.api:app --host 0.0.0.0 --port 8000`
 - Tests: `pytest -q`
@@ -138,10 +146,13 @@ The Mac grabs the screen into memory, analyses it there and discards the pixels.
 | camera | `drowsy` | EAR | eye aspect ratio below threshold for >= 2 s |
 | camera | `phone` | duration s | phone visible for >= 3 s |
 | camera | `sip` | – | one drinking motion (cooldown 20 s) |
-| screen | `screen` | category | category changed on the Mac |
-| fusion | `focus_start` / `focus_end` | duration s | looking at screen AND screen = study |
+| activity | `category` | category | front app/tab category changed |
+| activity | `app_switch` / `tab_switch` | to app / to domain | one switch |
+| activity | `switching_burst` | switches/min | more than N switches in 60 s (N in config.yaml) |
+| fusion | `focus_start` / `focus_end` | duration s | looking at screen AND category = study AND no switching_burst |
+| fusion | `hyperfocus` | duration s | present for > 90 min (config) with no break and no sip |
 
 Don't rename or remove events without updating this table.
 
 ## Definition of done (Phase 2)
-On a 1-hour labelled session, the analytics report shows: presence F1 >= 0.95, look-away F1 >= 0.85, sip recall >= 0.9 with <= 2 false sips/hour, screen category accuracy >= 0.85, RSS flat and fps >= 5. No image is ever written to disk on either machine.
+On a 1-hour labelled session, the analytics report shows: presence F1 >= 0.95, look-away F1 >= 0.85, sip recall >= 0.9 with <= 2 false sips/hour, activity category accuracy >= 0.85, switch-count recall >= 0.95, RSS flat and fps >= 5. No image is ever written to disk on either machine.
