@@ -21,3 +21,10 @@ detectors:
     model: models/face_detection_yunet_2023mar.onnx   # OpenCV YuNet; python -m models.download
     min_confidence: 0.6   # recall first; the 3 s debounce in events.py filters short false hits
     nms_threshold: 0.3    # merge overlapping boxes (IoU > 0.3) into one face
+
+events:
+  presence:
+    present_after_s: 3        # CLAUDE.md: face in frame for >= 3 s
+    absent_after_s: 10        # CLAUDE.md: no face for >= 10 s
+    flicker_tolerance_s: 0.5  # contrary readings shorter than this (5 frames at 10 fps) are ignored
+    max_gap_s: 2              # no readings for longer than this restarts the count (missing data ≠ absent)
