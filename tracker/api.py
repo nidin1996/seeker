@@ -20,7 +20,7 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from tracker.capture import Camera
-from tracker.pipeline import Pipeline, load_config, load_detectors
+from tracker.pipeline import Pipeline, apply_opencv_threads, load_config, load_detectors
 
 BOUNDARY = "frame"
 # /stream is only served to connections from the Pi itself. VS Code port forwarding
@@ -135,6 +135,7 @@ def create_app(camera_factory=Camera) -> FastAPI:
         size = (pcfg.get("width", 320), pcfg.get("height", 240))
         # Models load once, here, BEFORE the camera opens: a missing model file then
         # fails start-up without leaving the camera running.
+        apply_opencv_threads(pcfg.get("opencv_threads"))  # before any model is created
         detectors = load_detectors(cfg.get("detectors"), size)
         cam = camera_factory().start()
         pipe = Pipeline(cam, *size, detectors=detectors)
