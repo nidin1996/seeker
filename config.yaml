@@ -4,6 +4,12 @@ pipeline:
   fps: 10       # how often to process the latest frame (CLAUDE.md budget: 5-10 fps)
   width: 320    # processing size: frames are downscaled from 640x480 before any model
   height: 240
+  # OpenCV worker threads (resize, colour conversion, YuNet). Measured on the Pi 4 at 10 fps:
+  #   1 thread : 36.5 ms/detection, 37.5% of one core   <- optimum: fits the 100 ms budget, least CPU
+  #   2 threads: 33.1 ms,           61.3%
+  #   4 threads: 25.7 ms,           96.7%  (OpenCV default)
+  # Raise it only if a detector no longer fits 1000/fps ms. Details: analytics/README.md
+  opencv_threads: 1
 
 stream:
   fps: 5            # MJPEG debug view only; half the pipeline rate saves CPU
