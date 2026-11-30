@@ -1,4 +1,5 @@
-"""HTTP API on the Pi. For now: GET /stream, a live MJPEG debug view of the 320x240 frame.
+"""HTTP API on the Pi. For now: GET /stream, a live MJPEG debug view of the 320x240 frame
+with the detector results (e.g. the face box) drawn on it.
 
 Run:  uvicorn tracker.api:app --host 0.0.0.0 --port 8000
 Open (via VS Code port forwarding): http://localhost:8000/stream
@@ -19,7 +20,7 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from tracker.capture import Camera
-from tracker.pipeline import Pipeline, load_config
+from tracker.pipeline import Pipeline, load_config, load_detectors
 
 BOUNDARY = "frame"
 # /stream is only served to connections from the Pi itself. VS Code port forwarding
@@ -61,6 +62,24 @@ def install_shutdown_hook(event: threading.Event) -> None:
             pass  # not in the main thread (e.g. tests): nothing to hook
 
 
+GREEN, GREY = (0, 200, 0), (160, 160, 160)
+
+
+def draw_overlay(img: np.ndarray, results: dict) -> None:
+    """Draw detector results onto `img` IN PLACE. Only ever called on a stream client's
+    own copy, so the pipeline's frames (what the detectors see) stay clean."""
+    p = results.get("presence")
+    if p is None:
+        return
+    if p["present"] and p["box"]:
+        x, y, w, h = p["box"]
+        cv2.rectangle(img, (x, y), (x + w, y + h), GREEN, 2)
+        cv2.putText(img, f"face {p['confidence']:.2f}", (x, max(12, y - 4)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, GREEN, 1, cv2.LINE_AA)
+    else:
+        cv2.putText(img, "no face", (6, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, GREY, 1, cv2.LINE_AA)
+
+
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
@@ -89,8 +108,9 @@ async def mjpeg_frames(pipe, state: StreamState, request, fps: float, quality: i
         while max_frames is None or sent < max_frames:
             if shutting_down.is_set() or await request.is_disconnected():
                 break
-            seq = pipe.copy_small(out)
+            seq, results = pipe.copy_small(out)
             if seq and seq != last_seq:  # skip if no new frame since the last send
+                draw_overlay(out, results)  # on this client's copy only
                 # Encoding takes a few ms; run it off the event loop so the API stays responsive.
                 jpeg = await run_in_threadpool(encode_jpeg, out, quality)
                 yield mjpeg_part(jpeg)
@@ -112,8 +132,12 @@ def create_app(camera_factory=Camera) -> FastAPI:
         # uvicorn has installed its signal handlers by now; chain ours in front.
         app.state.shutting_down = threading.Event()
         install_shutdown_hook(app.state.shutting_down)
+        size = (pcfg.get("width", 320), pcfg.get("height", 240))
+        # Models load once, here, BEFORE the camera opens: a missing model file then
+        # fails start-up without leaving the camera running.
+        detectors = load_detectors(cfg.get("detectors"), size)
         cam = camera_factory().start()
-        pipe = Pipeline(cam, pcfg.get("width", 320), pcfg.get("height", 240))
+        pipe = Pipeline(cam, *size, detectors=detectors)
         pipe.start(pcfg.get("fps", 10))
         app.state.pipe = pipe
         app.state.stream = StreamState()
