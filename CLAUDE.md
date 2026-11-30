@@ -23,11 +23,19 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - After the step, tell me exactly how to run its **Check**, then **stop and wait** for me to confirm it passed.
 - Keep each change small enough to read in a few minutes. If a step turns out bigger, split it and ask.
 
+## Git: commit every changed file
+- **Always commit after changing files: one commit per file**, so each file's history stays readable and easy to revert.
+- Message: `<file>: <what changed>` in the imperative, e.g. `tracker/capture.py: grab one frame into RAM`. Add a body that explains *why* when it isn't obvious.
+- Check `git status` first and stage only that file (`git add <file>`), never `git add -A`. Never commit the venv, `.env`, images or generated reports (see `.gitignore`).
+- If a change only makes sense with another file (e.g. a module and its test), say so and commit them together.
+- **Don't push**: I push myself (`git push`).
+- **Edit CLAUDE.md here on the Pi** (or tell Claude what to change). Pasting in a copy from elsewhere overwrites rules added in between.
+
 ## Environment
 - Project folder on the Pi: `~/seeker`
 - I develop over **VS Code Remote-SSH** from my Mac. Claude Code runs on the Pi inside that VS Code window.
-- Python virtual environment named **`seeker`**: activate with `source ~/seeker/seeker/bin/activate`. If it isn't there, run `which python` / ask me; don't create a new venv.
-- Install with `pip` inside that venv only. **`opencv-python` is already installed; don't reinstall it or add `opencv-python-headless`** (the two conflict).
+- Python virtual environment **`.seeker`** at `~/seeker/.seeker`: activate with `source ~/seeker/.seeker/bin/activate`. If it isn't there, run `which python` / ask me; don't create a new venv.
+- Install with `pip` inside that venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (MediaPipe needs it). Never add `opencv-python` or `opencv-python-headless`: they all install into the same `cv2/` folder and break each other.
 - No monitor on the Pi: never call `cv2.imshow` or open GUI windows. Debug views go through the MJPEG stream. VS Code forwards the port, so I open `http://localhost:8000/stream` on the Mac.
 - Don't run `sudo` or apt installs without asking me first.
 
@@ -42,10 +50,20 @@ The Pi has limited memory and nothing image-like may touch the disk.
 - **Measure every step:** report process RSS (`psutil`) and `free -m` before and after. RSS must not grow over a 5-minute run (no leaks).
 - Budget: processing 5–10 fps, CPU under about 70%, temperature under 75 °C (`vcgencmd measure_temp`).
 
+## Memory caps
+Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing all libraries (cv2, numpy, mediapipe, ncnn, fastapi, psutil) costs about 136 MB RSS. Camera + pipeline without detectors: about 66 MB RSS.
+- **Tracker process (`tracker.main`): target RSS ≤ 512 MB, hard cap 1 GB.** Leaves ≥ 4.5 GB for the OS, VS Code Remote server and page cache.
+- **API process (`uvicorn tracker.api:app`), if run separately: RSS ≤ 256 MB.**
+- **Leak rule:** after 60 s warm-up, RSS may grow by at most 20 MB over a 5-minute run. Anything more is a leak to fix, not to cap.
+- **No swap:** swap used must stay at 0 during a run (`free -m`). Swapping means we're over budget.
+- **Enforce the hard cap** when running as a service: systemd `MemoryHigh=768M` and `MemoryMax=1G`. In code, `--stats` warns when RSS > 512 MB.
+- **Analytics buffers count too:** the in-memory `signals` batch (flushed every 5 s) must stay small, a few MB at most.
+- Rough per-item costs to budget with: 640x480 BGR frame ≈ 0.9 MB, 320x240 ≈ 0.23 MB; each model must be measured (RSS before/after load) when it's added.
+
 ## Architecture
 ```
 ~/seeker/
-  seeker/               # venv (don't touch)
+  .seeker/              # venv (don't touch)
   tracker/              # runs on the Pi
     capture.py          # camera thread -> single latest-frame slot, fps limit
     pipeline.py         # pulls latest frame, resizes into reused buffers, runs detectors
@@ -62,6 +80,8 @@ The Pi has limited memory and nothing image-like may touch the disk.
     api.py              # FastAPI: /stream, /activity (POST), /sessions, /summary
     main.py
   analytics/            # how well does detection work? (numbers only, see Analytics section)
+    README.md           # how to run each analytics tool + latest measured results
+    camera_warmup.py    # camera start-up timing: open, first frame, exposure settled (N rounds)
     signals.py          # per-frame numeric log: confidences, angles, EAR, latency, fps, RSS, temp
     labels.py           # ground truth: hotkey labeller in the terminal
     protocol.py         # scripted test runs: tells me what to do and when = automatic ground truth
@@ -77,6 +97,9 @@ The Pi has limited memory and nothing image-like may touch the disk.
     config.yaml
   config.yaml           # Pi thresholds, fps, enabled detectors
   tests/                # pytest with synthetic arrays or fake timestamps, no stored images
+    README.md           # every test explained + latest pytest results (update when tests change)
+  pytest.ini            # puts the project root on the import path for tests
+  requirements.txt      # Pi packages; requirements.lock = exact versions (pip freeze)
 ```
 Each detector exposes `process(frame, ts) -> dict`, holds its model, and keeps no global state.
 
@@ -132,7 +155,7 @@ Also served at `GET /analytics/{session_id}` on the Pi.
 - If the Pi is unreachable, the agent keeps at most 100 payloads in memory and drops the oldest. Nothing is written to disk.
 
 ## Commands
-- Activate: `source ~/seeker/seeker/bin/activate`
+- Activate: `source ~/seeker/.seeker/bin/activate`
 - Tracker: `python -m tracker.main`
 - API: `uvicorn tracker.api:app --host 0.0.0.0 --port 8000`
 - Tests: `pytest -q`
