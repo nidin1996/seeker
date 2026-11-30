@@ -78,6 +78,42 @@ def test_no_new_frame_means_nothing_is_encoded():
     assert len(asyncio.run(go())) == 1
 
 
+def test_stream_ends_when_server_shuts_down():
+    import threading
+    shutting_down = threading.Event()
+    state = StreamState()
+
+    async def go():
+        parts = []
+        gen = mjpeg_frames(FakePipe(), state, FakeRequest(), fps=1000, quality=70,
+                           shutting_down=shutting_down)
+        async for part in gen:          # client never disconnects...
+            parts.append(part)
+            if len(parts) == 2:
+                shutting_down.set()     # ...but Ctrl+C arrives
+        return parts
+
+    assert len(asyncio.run(go())) == 2  # stream ended by itself, no hang
+    assert state.clients == 0
+
+
+def test_shutdown_hook_sets_flag_and_calls_previous_handler():
+    import signal
+    import threading
+    called = []
+    old = signal.signal(signal.SIGTERM, lambda s, f: called.append(s))
+    try:
+        from tracker.api import install_shutdown_hook
+        event = threading.Event()
+        install_shutdown_hook(event)
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        assert event.is_set()
+        assert called == [signal.SIGTERM]   # uvicorn's handler still runs
+    finally:
+        signal.signal(signal.SIGTERM, old)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
 def call_stream(client_host: str) -> int:
     """Send GET /stream straight into the ASGI app and return the HTTP status."""
     app = create_app()

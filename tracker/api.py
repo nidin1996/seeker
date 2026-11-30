@@ -8,6 +8,7 @@ Nothing is written to disk.
 """
 
 import asyncio
+import signal
 import threading
 from contextlib import asynccontextmanager
 
@@ -39,6 +40,27 @@ class StreamState:
             return self.clients
 
 
+def install_shutdown_hook(event: threading.Event) -> None:
+    """Set `event` on Ctrl+C / SIGTERM, then let uvicorn's own handler run as usual.
+
+    Why: on Ctrl+C uvicorn waits for open connections to close before shutting down,
+    but an MJPEG stream never ends by itself while the browser tab is open, so the
+    server would hang forever. With this flag the streams end themselves at once.
+    """
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        previous = signal.getsignal(sig)
+
+        def handler(signum, frame, previous=previous):
+            event.set()
+            if callable(previous):
+                previous(signum, frame)
+
+        try:
+            signal.signal(sig, handler)
+        except ValueError:
+            pass  # not in the main thread (e.g. tests): nothing to hook
+
+
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
@@ -52,8 +74,11 @@ def mjpeg_part(jpeg: bytes) -> bytes:
 
 
 async def mjpeg_frames(pipe, state: StreamState, request, fps: float, quality: int,
-                       max_frames: int | None = None):
-    """Yield one MJPEG part per NEW pipeline frame, until the client disconnects."""
+                       max_frames: int | None = None,
+                       shutting_down: threading.Event | None = None):
+    """Yield one MJPEG part per NEW pipeline frame, until the client disconnects
+    or the server is shutting down."""
+    shutting_down = shutting_down or threading.Event()
     out = np.empty_like(pipe.small)  # one buffer per client, allocated once
     period = 1.0 / fps
     last_seq = 0
@@ -62,7 +87,7 @@ async def mjpeg_frames(pipe, state: StreamState, request, fps: float, quality: i
     print(f"/stream: client connected ({n} watching)")
     try:
         while max_frames is None or sent < max_frames:
-            if await request.is_disconnected():
+            if shutting_down.is_set() or await request.is_disconnected():
                 break
             seq = pipe.copy_small(out)
             if seq and seq != last_seq:  # skip if no new frame since the last send
@@ -84,6 +109,9 @@ def create_app(camera_factory=Camera) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # uvicorn has installed its signal handlers by now; chain ours in front.
+        app.state.shutting_down = threading.Event()
+        install_shutdown_hook(app.state.shutting_down)
         cam = camera_factory().start()
         pipe = Pipeline(cam, pcfg.get("width", 320), pcfg.get("height", 240))
         pipe.start(pcfg.get("fps", 10))
@@ -105,7 +133,8 @@ def create_app(camera_factory=Camera) -> FastAPI:
                                 detail="/stream is only available via localhost (VS Code port forwarding)")
         return StreamingResponse(
             mjpeg_frames(app.state.pipe, app.state.stream, request,
-                         scfg.get("fps", 5), scfg.get("jpeg_quality", 70)),
+                         scfg.get("fps", 5), scfg.get("jpeg_quality", 70),
+                         shutting_down=app.state.shutting_down),
             media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
             headers={"Cache-Control": "no-store"},
         )
