@@ -147,7 +147,9 @@ Also served at `GET /analytics/{session_id}` on the Pi.
 - A tab switch = the active tab of the front browser window changed between polls.
 - Privacy: send the **domain only** (e.g. `wikipedia.org`), never the full URL or page content; titles at most 200 characters, and the title can be switched off in config.
 
-**Payload**, sent to `POST http://<pi-host>:8000/activity` every 5 s and immediately on an app switch:
+**Transport: SSH tunnel, nothing open on the network.** The Pi API listens on `127.0.0.1:8000` only. On the Mac, an always-on SSH tunnel (`ssh -N -L 8000:localhost:8000 <pi>`, kept alive by `launchd`) forwards `localhost:8000` to the Pi, so the agent posts to `http://localhost:8000/activity` on the Mac. Encrypted, and only your SSH key gets in.
+
+**Payload**, sent to `POST http://localhost:8000/activity` (through the tunnel) every 5 s and immediately on an app switch:
 ```json
 {"ts": 1764512345.2,
  "front_app": "Safari", "front_title": "Backpropagation - Wikipedia", "front_domain": "wikipedia.org",
@@ -159,10 +161,19 @@ Also served at `GET /analytics/{session_id}` on the Pi.
 - `category` is one of `study | distraction | neutral | unknown`, decided on the Mac from rules in `mac_agent/config.yaml` (app names, domains, title keywords).
 - If the Pi is unreachable, the agent keeps at most 100 payloads in memory and drops the oldest. Nothing is written to disk.
 
+## Sessions
+- **Store:** SQLite `data/seeker.db` (`store.path` in config.yaml), tables `sessions(id, topic, started, ended, started_by, ended_by)` and `events`. Times are Unix seconds. At most one open session (enforced by the database).
+- **Automatic sessions (camera + Mac):** start when I'm at the desk (camera `present`) AND the Mac is in use, for 60 s; end when `absent` OR Mac idle for more than 5 min. Camera part first, Mac part when the Mac agent exists. `started_by` / `ended_by` record `camera`, `mac` or `manual`.
+- **Manual overrides:** `python -m tracker.sessions start <topic>` / `stop` always work, with or without the tracker running.
+- **Events outside a session** are stored with `session_id` NULL.
+- **Session start snapshot:** the first event of every session is the camera's current confirmed state (`present`/`absent`) at the start time; if the camera hasn't confirmed a state yet, the first real event follows when it does.
+- **Private to the Pi:** session data is only served to localhost (programs on the Pi and my own SSH/VS Code tunnel); any other client gets 403. Never sent anywhere else.
+
 ## Commands
 - Activate: `source ~/seeker/.seeker/bin/activate`
 - Tracker: `python -m tracker.main`
-- API: `uvicorn tracker.api:app --host 0.0.0.0 --port 8000`
+- API: `uvicorn tracker.api:app --host 127.0.0.1 --port 8000` (localhost only; reach it through the VS Code / SSH tunnel)
+- Sessions: `python -m tracker.sessions start <topic>` / `python -m tracker.sessions stop`
 - Tests: `pytest -q`
 - Memory: `free -m` and the RSS printout from `tracker.main --stats`
 
