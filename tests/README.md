@@ -24,6 +24,27 @@ Synthetic arrays only. A test image of a real face would break the "no stored im
 | `test_blank_frame_has_no_face` | The real model finds no face in a black frame and passes `ts` through | No false face in an empty, dark image |
 | `test_noise_frame_gives_valid_result_and_handles_other_sizes` | On random noise at 320x240 and 160x120, the result has the right fields, confidence is between 0 and 1, and any box stays inside the frame | Works on any input; the resize path (`setInputSize`) works |
 
+### `test_events.py`: `tracker/events.py` (debouncing presence into events)
+Only fake timestamps and `True`/`False` readings, mostly at an exact 10 fps (`ts = start + i/10`). Thresholds come from `config.yaml` (`events.presence`): present after 3 s, absent after 10 s, flicker tolerance 0.5 s, gap reset 2 s.
+
+| Test | What it checks | Why it matters |
+|---|---|---|
+| `test_present_after_3_s_not_before` | 2.9 s of face gives nothing; at 3.0 s exactly one `present`, timed at the first face frame (0.0) | The CLAUDE.md threshold, to the frame |
+| `test_no_repeated_events_while_state_holds` | 2 minutes at the desk give a single `present` | Events only on change |
+| `test_absent_after_10_s_but_not_after_9_9_s` | Gone 9.9 s then back: no `absent`. Gone 10.1 s: `absent` timed when the face disappeared | The 10 s threshold both ways |
+| `test_single_missed_frame_does_not_reset_present_count` | One missed frame inside the first 3 s doesn't restart the count; confidence becomes 30/31 | The detector misses about 0–3% of frames |
+| `test_miss_of_half_a_second_does_reset_present_count` | A 0.5 s gap of no face restarts the count from the face's return | The flicker tolerance has a limit |
+| `test_single_false_face_frame_does_not_reset_absent_count` | One false face frame while away doesn't delay `absent` | A poster or a reflection can't keep you "present" |
+| `test_gap_restarts_the_count_and_does_not_duplicate_events` | A 3 s gap in the data means 1.9 s + 1.9 s never adds up to 3 s; after a long gap with no change, no duplicate `present` | Missing data isn't evidence |
+| `test_gap_is_not_counted_as_absence` | 1 s gone, a camera stall, then 5 s gone: no `absent` | A pipeline stall must not look like leaving the desk |
+| `test_protocol_timeline_sit_leave_return` | Sit 60 s, leave 30 s, return gives `present` 0 s, `absent` 60 s, `present` 90 s, all with confidence 1.0 | The scripted test that `protocol.py` will run |
+| `test_irregular_frame_rate_gives_same_events` | The same timeline at ~5 fps with random jitter gives the same three events, within one frame | Works when the Pi is busy and frames are uneven |
+| `test_first_event_can_be_absent` | Starting with nobody there gives `absent` after 10 s | No assumption that you're at the desk when it starts |
+| `test_timestamps_must_not_go_backwards` | A repeated timestamp is fine; a backwards one raises `ValueError` | Catches clock or ordering bugs early |
+| `test_invalid_thresholds_are_rejected` | A threshold of 0 raises `ValueError` | A bad config fails loudly |
+| `test_config_matches_claude_md_thresholds` | `config.yaml` has 3 s and 10 s, the tolerance is between 0 and 3 s, and the gap is positive | Config and CLAUDE.md can't drift apart |
+| `test_returning_during_threshold_window_never_fires_late_event` | Gone 9.5, 9.7 or 9.9 s then back: no `absent` | Regression: the first version fired `absent` while the face was already back, because the flicker window stretched the run past 10 s |
+
 ### `test_api.py`: `tracker/api.py` (`/stream` MJPEG endpoint)
 No camera and no web server: the stream generator gets a `FakePipe` (a new synthetic 320x240 frame on every call) and a `FakeRequest` that can simulate the browser closing. The 403 test sends a request straight into the ASGI app, so `httpx` isn't needed.
 
@@ -70,46 +91,62 @@ Uses `FakeCamera`, a stand-in for `Camera.get_latest(out)` that returns a 64x48 
 
 ## Latest results
 
-**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0, YuNet model present, mediapipe removed: **32 passed in 1.53 s**
+**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0, YuNet model present: **47 passed in 1.46 s**
 
 ```
-tests/test_api.py::test_parts_are_valid_320x240_jpegs PASSED                          [  3%]
-tests/test_api.py::test_stops_when_client_disconnects_and_counts_clients PASSED       [  6%]
-tests/test_api.py::test_no_new_frame_means_nothing_is_encoded PASSED                  [  9%]
-tests/test_api.py::test_stream_ends_when_server_shuts_down PASSED                     [ 12%]
-tests/test_api.py::test_shutdown_hook_sets_flag_and_calls_previous_handler PASSED     [ 16%]
-tests/test_api.py::test_stream_refuses_other_devices_on_the_network PASSED            [ 19%]
-tests/test_api.py::test_overlay_draws_box_on_client_copy_only PASSED                  [ 22%]
-tests/test_api.py::test_overlay_without_face_writes_label_and_no_box PASSED           [ 25%]
-tests/test_capture.py::test_no_frame_before_first_capture PASSED                      [ 28%]
-tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED          [ 31%]
-tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED            [ 34%]
-tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED              [ 38%]
-tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED                 [ 41%]
-tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED                      [ 44%]
-tests/test_pipeline.py::test_no_frame_returns_none PASSED                             [ 47%]
-tests/test_pipeline.py::test_output_shapes_and_values PASSED                          [ 50%]
-tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED                 [ 53%]
-tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED                [ 56%]
-tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED            [ 59%]
-tests/test_pipeline.py::test_config_has_pipeline_settings PASSED                      [ 62%]
-tests/test_pipeline.py::test_copy_small_returns_a_copy_and_seq PASSED                 [ 66%]
-tests/test_pipeline.py::test_background_thread_processes_and_stops PASSED             [ 69%]
-tests/test_pipeline.py::test_detectors_run_on_small_frame_and_results_match_published_frame PASSED[ 72%]
-tests/test_pipeline.py::test_load_detectors_only_loads_enabled_ones PASSED            [ 75%]
-tests/test_pipeline.py::test_config_enables_presence_with_a_model PASSED              [ 78%]
-tests/test_pipeline.py::test_opencv_threads_option PASSED                             [ 81%]
-tests/test_presence.py::test_summarize_no_faces PASSED                                [ 84%]
-tests/test_presence.py::test_summarize_picks_largest_face PASSED                      [ 88%]
-tests/test_presence.py::test_summarize_clips_box_to_frame PASSED                      [ 91%]
-tests/test_presence.py::test_missing_model_gives_clear_error PASSED                   [ 94%]
-tests/test_presence.py::test_blank_frame_has_no_face PASSED                           [ 97%]
-tests/test_presence.py::test_noise_frame_gives_valid_result_and_handles_other_sizes PASSED[100%]
+tests/test_api.py::test_parts_are_valid_320x240_jpegs PASSED                                [  2%]
+tests/test_api.py::test_stops_when_client_disconnects_and_counts_clients PASSED             [  4%]
+tests/test_api.py::test_no_new_frame_means_nothing_is_encoded PASSED                        [  6%]
+tests/test_api.py::test_stream_ends_when_server_shuts_down PASSED                           [  9%]
+tests/test_api.py::test_shutdown_hook_sets_flag_and_calls_previous_handler PASSED           [ 11%]
+tests/test_api.py::test_stream_refuses_other_devices_on_the_network PASSED                  [ 13%]
+tests/test_api.py::test_overlay_draws_box_on_client_copy_only PASSED                        [ 15%]
+tests/test_api.py::test_overlay_without_face_writes_label_and_no_box PASSED                 [ 17%]
+tests/test_capture.py::test_no_frame_before_first_capture PASSED                            [ 19%]
+tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED                [ 21%]
+tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED                  [ 23%]
+tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED                    [ 26%]
+tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED                       [ 28%]
+tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED                            [ 30%]
+tests/test_events.py::test_present_after_3_s_not_before PASSED                              [ 32%]
+tests/test_events.py::test_no_repeated_events_while_state_holds PASSED                      [ 34%]
+tests/test_events.py::test_absent_after_10_s_but_not_after_9_9_s PASSED                     [ 36%]
+tests/test_events.py::test_single_missed_frame_does_not_reset_present_count PASSED          [ 38%]
+tests/test_events.py::test_miss_of_half_a_second_does_reset_present_count PASSED            [ 40%]
+tests/test_events.py::test_single_false_face_frame_does_not_reset_absent_count PASSED       [ 43%]
+tests/test_events.py::test_gap_restarts_the_count_and_does_not_duplicate_events PASSED      [ 45%]
+tests/test_events.py::test_gap_is_not_counted_as_absence PASSED                             [ 47%]
+tests/test_events.py::test_protocol_timeline_sit_leave_return PASSED                        [ 49%]
+tests/test_events.py::test_irregular_frame_rate_gives_same_events PASSED                    [ 51%]
+tests/test_events.py::test_first_event_can_be_absent PASSED                                 [ 53%]
+tests/test_events.py::test_timestamps_must_not_go_backwards PASSED                          [ 55%]
+tests/test_events.py::test_invalid_thresholds_are_rejected PASSED                           [ 57%]
+tests/test_events.py::test_config_matches_claude_md_thresholds PASSED                       [ 60%]
+tests/test_events.py::test_returning_during_threshold_window_never_fires_late_event PASSED  [ 62%]
+tests/test_pipeline.py::test_no_frame_returns_none PASSED                                   [ 64%]
+tests/test_pipeline.py::test_output_shapes_and_values PASSED                                [ 66%]
+tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED                       [ 68%]
+tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED                      [ 70%]
+tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED                  [ 72%]
+tests/test_pipeline.py::test_config_has_pipeline_settings PASSED                            [ 74%]
+tests/test_pipeline.py::test_copy_small_returns_a_copy_and_seq PASSED                       [ 77%]
+tests/test_pipeline.py::test_background_thread_processes_and_stops PASSED                   [ 79%]
+tests/test_pipeline.py::test_detectors_run_on_small_frame_and_results_match_published_frame PASSED[ 81%]
+tests/test_pipeline.py::test_load_detectors_only_loads_enabled_ones PASSED                  [ 83%]
+tests/test_pipeline.py::test_config_enables_presence_with_a_model PASSED                    [ 85%]
+tests/test_pipeline.py::test_opencv_threads_option PASSED                                   [ 87%]
+tests/test_presence.py::test_summarize_no_faces PASSED                                      [ 89%]
+tests/test_presence.py::test_summarize_picks_largest_face PASSED                            [ 91%]
+tests/test_presence.py::test_summarize_clips_box_to_frame PASSED                            [ 94%]
+tests/test_presence.py::test_missing_model_gives_clear_error PASSED                         [ 96%]
+tests/test_presence.py::test_blank_frame_has_no_face PASSED                                 [ 98%]
+tests/test_presence.py::test_noise_frame_gives_valid_result_and_handles_other_sizes PASSED  [100%]
 ```
 
 ### Earlier runs
 | Date | Commit | Result |
 |---|---|---|
+| 2026-11-30 | `1b9ee15` | 32 passed in 1.53 s (before events) |
 | 2026-11-30 | `3e47be5` | 31 passed in 1.56 s (presence, before the threads option) |
 | 2026-11-30 | `7e254cc` | 20 passed in 1.29 s (before presence) |
 | 2026-11-30 | `23b6303` | 18 passed in 1.34 s (before the shutdown fix) |
