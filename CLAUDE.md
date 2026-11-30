@@ -38,6 +38,8 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - Install with `pip` inside that venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (MediaPipe needs it). Never add `opencv-python` or `opencv-python-headless`: they all install into the same `cv2/` folder and break each other.
 - No monitor on the Pi: never call `cv2.imshow` or open GUI windows. Debug views go through the MJPEG stream. VS Code forwards the port, so I open `http://localhost:8000/stream` on the Mac.
 - Don't run `sudo` or apt installs without asking me first.
+- **MediaPipe does not run on this Pi 4.** Every mediapipe wheel for Python 3.13 on ARM (1.0.0–1.2.3) is built with AES CPU instructions; the Pi 4's Cortex-A72 has none, so it crashes with `compiled with aes enabled`. `import mediapipe` works, but creating any detector crashes. Use OpenCV models (`cv2.FaceDetectorYN`, `cv2.face` Facemark) or NCNN instead, and ask me before choosing a replacement for a MediaPipe model.
+- **Model files are not committed.** `python -m models.download` fetches them into `models/` (pinned URL + SHA-256). Every detector raises a clear error pointing to that command if its model is missing.
 
 ## Image pipeline rules: in memory only, low RAM
 The Pi has limited memory and nothing image-like may touch the disk.
@@ -51,7 +53,7 @@ The Pi has limited memory and nothing image-like may touch the disk.
 - Budget: processing 5–10 fps, CPU under about 70%, temperature under 75 °C (`vcgencmd measure_temp`).
 
 ## Memory caps
-Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing all libraries (cv2, numpy, mediapipe, ncnn, fastapi, psutil) costs about 136 MB RSS. Camera + pipeline without detectors: about 66 MB RSS.
+Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing all libraries (cv2, numpy, mediapipe, ncnn, fastapi, psutil) costs about 136 MB RSS. Camera + pipeline without detectors: about 66 MB RSS. With presence (YuNet): about 79 MB RSS (+5.5 MB model, +7 MB DNN working memory after the first frames).
 - **Tracker process (`tracker.main`): target RSS ≤ 512 MB, hard cap 1 GB.** Leaves ≥ 4.5 GB for the OS, VS Code Remote server and page cache.
 - **API process (`uvicorn tracker.api:app`), if run separately: RSS ≤ 256 MB.**
 - **Leak rule:** after 60 s warm-up, RSS may grow by at most 20 MB over a 5-minute run. Anything more is a leak to fix, not to cap.
@@ -68,7 +70,7 @@ Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unus
     capture.py          # camera thread -> single latest-frame slot, fps limit
     pipeline.py         # pulls latest frame, resizes into reused buffers, runs detectors
     detectors/
-      presence.py       # face at desk (MediaPipe Face Detection)
+      presence.py       # face at desk (OpenCV YuNet, cv2.FaceDetectorYN)
       gaze.py           # head pose -> looking at screen (Face Mesh + solvePnP)
       drowsy.py         # eye aspect ratio (shares Face Mesh with gaze)
       objects.py        # one YOLO-nano pass for bottle/cup/phone (NCNN), every Nth frame
@@ -95,6 +97,8 @@ Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unus
     browsers.py         # tab count, active tab title + domain, tab switches (AppleScript)
     classify.py         # app/domain/title keyword rules -> study | distraction | neutral
     config.yaml
+  models/               # downloaded model files (gitignored)
+    download.py         # python -m models.download: pinned URLs + SHA-256 check
   config.yaml           # Pi thresholds, fps, enabled detectors
   tests/                # pytest with synthetic arrays or fake timestamps, no stored images
     README.md           # every test explained + latest pytest results (update when tests change)
