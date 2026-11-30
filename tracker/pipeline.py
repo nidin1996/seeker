@@ -42,6 +42,18 @@ def minor_faults() -> int:
     return resource.getrusage(_RUSAGE).ru_minflt
 
 
+def apply_opencv_threads(n: int | None) -> int:
+    """Limit OpenCV's worker threads (resize, cvtColor, DNN models). Returns the active count.
+
+    Why: by default OpenCV spreads each YuNet run over all 4 cores. That is faster
+    (26 ms vs 37 ms per frame) but costs 2.6x the CPU, and 37 ms easily fits the 100 ms
+    a frame gets at 10 fps. See analytics/README.md for the measurements.
+    """
+    if n:
+        cv2.setNumThreads(int(n))
+    return cv2.getNumThreads()
+
+
 def load_detectors(detectors_cfg: dict, size: tuple) -> list:
     """Create each ENABLED detector once (models load here, never per frame)."""
     detectors = []
@@ -155,8 +167,9 @@ class Pipeline:
 
 
 def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: bool,
-        detectors_cfg: dict | None) -> dict:
+        detectors_cfg: dict | None, threads: int | None = None) -> dict:
     proc = psutil.Process()
+    threads = apply_opencv_threads(threads)  # before any model is created
     rss_before_models = rss_mb()
     detectors = load_detectors(detectors_cfg, (width, height))
     rss_after_models = rss_mb()
@@ -179,7 +192,7 @@ def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: 
 
         if not quiet:
             print(f"mode={mode}  {WIDTH}x{HEIGHT} -> {width}x{height} + gray  at {fps:g} fps "
-                  f"for {duration:g} s  detectors: {', '.join(names)}")
+                  f"for {duration:g} s  detectors: {', '.join(names)}  OpenCV threads: {threads}")
             print(f"RSS before models {rss_before_models:.1f} MB, after models "
                   f"{rss_after_models:.1f} MB, after camera start {rss_start:.1f} MB\n")
             print(f"{'seq':>6} {'ms':>6} {'det ms':>7} {'RSS MB':>7} {'faults':>7}  presence")
@@ -212,6 +225,7 @@ def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: 
     return {
         "mode": mode,
         "detectors": names,
+        "threads": threads,
         "frames": n,
         "fps": n / elapsed,
         "ms_p50": float(np.percentile(ms, 50)),
@@ -233,7 +247,7 @@ def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: 
 
 def print_summary(s: dict) -> None:
     print(f"\n{s['frames']} frames at {s['fps']:.1f} fps (mode={s['mode']}, "
-          f"detectors: {', '.join(s['detectors'])})")
+          f"detectors: {', '.join(s['detectors'])}, OpenCV threads: {s['threads']})")
     print(f"processing ms : p50 {s['ms_p50']:.2f}   p95 {s['ms_p95']:.2f}   "
           f"(detectors p50 {s['det_ms_p50']:.2f}, p95 {s['det_ms_p95']:.2f})")
     print(f"max fps       : {s['max_fps']:.0f} (from p95)   CPU {s['cpu_pct']:.1f}% of one core")
@@ -257,12 +271,17 @@ def _print_table(headers: list[str], results: list[dict], rows: list[tuple]) -> 
         print(f"{label:24}" + "".join(f"{fn(r):>16}" for r in results))
 
 
-def compare(duration: float) -> None:
+def _threads_args(threads: int | None) -> list[str]:
+    return ["--threads", str(threads)] if threads else []
+
+
+def compare(duration: float, threads: int | None = None) -> None:
     """Buffer reuse vs alloc, each in its own fresh process (detectors off)."""
     results = []
     for mode in ("reuse", "alloc"):
         print(f"running mode={mode} for {duration:g} s ...", flush=True)
-        results.append(_run_child(["--mode", mode, "--duration", str(duration), "--detectors", "off"]))
+        results.append(_run_child(["--mode", mode, "--duration", str(duration), "--detectors", "off",
+                                   *_threads_args(threads)]))
     _print_table(["reuse (dst=)", "alloc (new)"], results, [
         ("frames processed", lambda r: f"{r['frames']:.0f}"),
         ("fps", lambda r: f"{r['fps']:.1f}"),
@@ -275,13 +294,15 @@ def compare(duration: float) -> None:
     ])
 
 
-def compare_detectors(duration: float) -> None:
+def compare_detectors(duration: float, threads: int | None = None) -> None:
     """Detectors off vs on, each in its own fresh process, to measure their cost."""
     results = []
     for state in ("off", "on"):
         print(f"running detectors={state} for {duration:g} s ...", flush=True)
-        results.append(_run_child(["--detectors", state, "--duration", str(duration)]))
+        results.append(_run_child(["--detectors", state, "--duration", str(duration),
+                                   *_threads_args(threads)]))
     off, on = results
+    print(f"\nOpenCV threads: {on['threads']}")
     _print_table(["detectors off", "detectors on"], results, [
         ("frames processed", lambda r: f"{r['frames']:.0f}"),
         ("fps", lambda r: f"{r['fps']:.1f}"),
@@ -309,21 +330,24 @@ def main() -> None:
     parser.add_argument("--detectors", choices=("on", "off"), default="on",
                         help="on = the detectors enabled in config.yaml")
     parser.add_argument("--duration", type=float, default=60)
+    parser.add_argument("--threads", type=int, default=None,
+                        help="OpenCV threads (default: pipeline.opencv_threads in config.yaml)")
     parser.add_argument("--compare", action="store_true", help="reuse vs alloc table")
     parser.add_argument("--compare-detectors", action="store_true", help="detectors off vs on table")
     parser.add_argument("--quiet", action="store_true", help="no per-frame lines")
     parser.add_argument("--json", action="store_true", help="print the summary as one JSON line")
     args = parser.parse_args()
 
+    threads = args.threads or pcfg.get("opencv_threads")
     if args.compare:
-        compare(args.duration)
+        compare(args.duration, threads)
         return
     if args.compare_detectors:
-        compare_detectors(args.duration)
+        compare_detectors(args.duration, threads)
         return
     s = run(args.mode, args.duration, pcfg.get("fps", 10), pcfg.get("width", 320),
             pcfg.get("height", 240), args.quiet,
-            cfg.get("detectors") if args.detectors == "on" else None)
+            cfg.get("detectors") if args.detectors == "on" else None, threads)
     if args.json:
         print(json.dumps(s))
     else:

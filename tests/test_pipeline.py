@@ -158,3 +158,16 @@ def test_config_enables_presence_with_a_model():
     assert det["enabled"] is True
     assert det["model"].endswith(".onnx")
     assert 0 < det["min_confidence"] < 1
+
+
+def test_opencv_threads_option():
+    import cv2
+    from tracker.pipeline import apply_opencv_threads
+    n = load_config()["pipeline"]["opencv_threads"]
+    assert isinstance(n, int) and 1 <= n <= 4       # Pi 4 has 4 cores
+    before = cv2.getNumThreads()
+    try:
+        assert apply_opencv_threads(2) == 2
+        assert apply_opencv_threads(None) == 2      # None = leave as is
+    finally:
+        cv2.setNumThreads(before)
