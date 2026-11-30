@@ -36,3 +36,10 @@ logs/
 # Generated analytics reports (keep only history.csv)
 analytics/reports/*
 !analytics/reports/history.csv
+
+# Downloaded model files (fetch with: python -m models.download)
+models/*.tflite
+models/*.part
+models/*.param
+models/*.bin
+models/*.onnx
