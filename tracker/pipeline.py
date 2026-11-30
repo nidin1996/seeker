@@ -14,6 +14,7 @@ import json
 import resource
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -51,6 +52,11 @@ class Pipeline:
         self.size = (width, height)  # OpenCV takes (width, height); numpy shapes are (h, w)
         self.reuse = reuse
         self.last_seq = 0
+        # Guards small/gray/last_seq while step() rewrites them, so a reader such as the
+        # MJPEG stream never sees a half-old, half-new frame.
+        self._lock = threading.Lock()
+        self._thread = None
+        self._stop = threading.Event()
         if reuse:
             self.frame = np.empty(src_shape, np.uint8)        # copy of the camera frame
             self.small = np.empty((height, width, 3), np.uint8)
@@ -66,19 +72,51 @@ class Pipeline:
             return None  # nothing new: don't process the same frame twice
         frame, ts, seq = got
 
-        if self.reuse:
-            # INTER_AREA averages blocks of pixels when shrinking. The default (bilinear)
-            # skips pixels, which aliases edges and makes detections flicker.
-            cv2.resize(frame, self.size, dst=self.small, interpolation=cv2.INTER_AREA)
-            # Grayscale after the resize: 4x fewer pixels to convert.
-            cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY, dst=self.gray)
-        else:
-            self.frame = frame
-            self.small = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
-            self.gray = cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY)
-
-        self.last_seq = seq
+        with self._lock:  # held ~1 ms; readers wait at most that long
+            if self.reuse:
+                # INTER_AREA averages blocks of pixels when shrinking. The default (bilinear)
+                # skips pixels, which aliases edges and makes detections flicker.
+                cv2.resize(frame, self.size, dst=self.small, interpolation=cv2.INTER_AREA)
+                # Grayscale after the resize: 4x fewer pixels to convert.
+                cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY, dst=self.gray)
+            else:
+                self.frame = frame
+                self.small = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
+                self.gray = cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY)
+            self.last_seq = seq
         return {"seq": seq, "ts": ts, "ms": (time.perf_counter() - t0) * 1000}
+
+    def copy_small(self, out: np.ndarray) -> int:
+        """Copy the latest small BGR frame into `out`. Returns its seq (0 = no frame yet)."""
+        with self._lock:
+            if self.last_seq == 0:
+                return 0
+            np.copyto(out, self.small)
+            return self.last_seq
+
+    # --- background loop (used by tracker/api.py) ---------------------------
+    def start(self, fps: float) -> "Pipeline":
+        if self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, args=(fps,), name="pipeline",
+                                            daemon=True)
+            self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
+
+    def _run(self, fps: float) -> None:
+        period = 1.0 / fps
+        next_t = time.monotonic()
+        while not self._stop.is_set():
+            self.step()
+            next_t += period
+            # Event.wait instead of sleep: stop() wakes the thread immediately.
+            self._stop.wait(max(0.0, next_t - time.monotonic()))
 
 
 def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: bool) -> dict:

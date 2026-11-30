@@ -90,3 +90,27 @@ def test_config_has_pipeline_settings():
     cfg = load_config()["pipeline"]
     assert 5 <= cfg["fps"] <= 10      # CLAUDE.md budget
     assert (cfg["width"], cfg["height"]) == (320, 240)
+
+
+def test_copy_small_returns_a_copy_and_seq():
+    cam, pipe = make()
+    out = np.empty((H, W, 3), np.uint8)
+    assert pipe.copy_small(out) == 0          # no frame yet
+    cam.advance()
+    pipe.step()
+    assert pipe.copy_small(out) == 1
+    np.testing.assert_array_equal(out, pipe.small)
+    assert out is not pipe.small              # caller owns its copy
+
+
+def test_background_thread_processes_and_stops():
+    import time
+    cam, pipe = make()
+    cam.advance()
+    pipe.start(fps=200)
+    deadline = time.monotonic() + 2
+    while pipe.last_seq == 0 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    pipe.stop()
+    assert pipe.last_seq == 1
+    assert pipe._thread is None
