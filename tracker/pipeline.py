@@ -1,12 +1,14 @@
-"""Pipeline: take the latest camera frame at a fixed fps, downscale it and make a grayscale copy.
+"""Pipeline: take the latest camera frame at a fixed fps, downscale it, make a grayscale
+copy, and run the detectors enabled in config.yaml.
 
-No detectors yet. All work happens in preallocated buffers (dst=), so the hot loop
-allocates nothing per frame. Frames stay in RAM; nothing is written to disk.
+All work happens in preallocated buffers (dst=), so the hot loop allocates nothing per
+frame for the image work. Frames stay in RAM; nothing is written to disk.
 
 Run:
-  python -m tracker.pipeline                      # per-frame time / RSS / page faults
-  python -m tracker.pipeline --mode alloc         # same work, new arrays every frame
-  python -m tracker.pipeline --compare            # reuse vs alloc, each in a fresh process
+  python -m tracker.pipeline                      # per-frame time / RSS / page faults / detections
+  python -m tracker.pipeline --detectors off      # same, without detectors
+  python -m tracker.pipeline --compare-detectors  # detectors off vs on, each in a fresh process
+  python -m tracker.pipeline --compare            # buffer reuse vs alloc (detectors off)
 """
 
 import argparse
@@ -20,6 +22,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import psutil
 import yaml
 
 from tracker.capture import HEIGHT, WIDTH, Camera, rss_mb
@@ -39,24 +42,45 @@ def minor_faults() -> int:
     return resource.getrusage(_RUSAGE).ru_minflt
 
 
-class Pipeline:
-    """Latest frame -> 320x240 BGR -> 320x240 grayscale.
+def load_detectors(detectors_cfg: dict, size: tuple) -> list:
+    """Create each ENABLED detector once (models load here, never per frame)."""
+    detectors = []
+    for name, dcfg in (detectors_cfg or {}).items():
+        if not dcfg or not dcfg.get("enabled", False):
+            continue
+        opts = {k: v for k, v in dcfg.items() if k != "enabled"}
+        if name == "presence":
+            from tracker.detectors.presence import PresenceDetector  # import only if enabled
+            detectors.append(PresenceDetector(size=size, **opts))
+        else:
+            raise ValueError(f"unknown detector in config.yaml: {name}")
+    return detectors
 
-    reuse=True : three buffers allocated once, every OpenCV call writes into them (dst=).
+
+class Pipeline:
+    """Latest frame -> 320x240 BGR -> 320x240 grayscale -> detectors.
+
+    reuse=True : buffers allocated once, every OpenCV call writes into them (dst=).
     reuse=False: same work, but every call returns a brand-new array (for comparison only).
+
+    After each frame, the small frame and the detector results are PUBLISHED together
+    (copied into `display` under a lock), so readers like the MJPEG stream always get a
+    frame and the results that belong to it.
     """
 
     def __init__(self, camera, width: int = 320, height: int = 240, reuse: bool = True,
-                 src_shape: tuple = (HEIGHT, WIDTH, 3)):
+                 src_shape: tuple = (HEIGHT, WIDTH, 3), detectors=()):
         self.camera = camera
         self.size = (width, height)  # OpenCV takes (width, height); numpy shapes are (h, w)
         self.reuse = reuse
+        self.detectors = list(detectors)
         self.last_seq = 0
-        # Guards small/gray/last_seq while step() rewrites them, so a reader such as the
-        # MJPEG stream never sees a half-old, half-new frame.
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # guards display / _results / _published_seq
         self._thread = None
         self._stop = threading.Event()
+        self.display = np.empty((height, width, 3), np.uint8)  # published copy of `small`
+        self._results: dict = {}
+        self._published_seq = 0
         if reuse:
             self.frame = np.empty(src_shape, np.uint8)        # copy of the camera frame
             self.small = np.empty((height, width, 3), np.uint8)
@@ -65,34 +89,45 @@ class Pipeline:
             self.frame = self.small = self.gray = None
 
     def step(self) -> dict | None:
-        """Process the newest frame. Returns timing info, or None if there's no new frame."""
+        """Process the newest frame. Returns timing + results, or None if there's no new frame."""
         t0 = time.perf_counter()
         got = self.camera.get_latest(self.frame if self.reuse else None)
         if got is None or got[2] == self.last_seq:
             return None  # nothing new: don't process the same frame twice
         frame, ts, seq = got
 
-        with self._lock:  # held ~1 ms; readers wait at most that long
-            if self.reuse:
-                # INTER_AREA averages blocks of pixels when shrinking. The default (bilinear)
-                # skips pixels, which aliases edges and makes detections flicker.
-                cv2.resize(frame, self.size, dst=self.small, interpolation=cv2.INTER_AREA)
-                # Grayscale after the resize: 4x fewer pixels to convert.
-                cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY, dst=self.gray)
-            else:
-                self.frame = frame
-                self.small = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
-                self.gray = cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY)
-            self.last_seq = seq
-        return {"seq": seq, "ts": ts, "ms": (time.perf_counter() - t0) * 1000}
+        # Only this thread writes small/gray, so no lock is needed while working on them.
+        if self.reuse:
+            # INTER_AREA averages blocks of pixels when shrinking. The default (bilinear)
+            # skips pixels, which aliases edges and makes detections flicker.
+            cv2.resize(frame, self.size, dst=self.small, interpolation=cv2.INTER_AREA)
+            # Grayscale after the resize: 4x fewer pixels to convert.
+            cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY, dst=self.gray)
+        else:
+            self.frame = frame
+            self.small = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
+            self.gray = cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY)
 
-    def copy_small(self, out: np.ndarray) -> int:
-        """Copy the latest small BGR frame into `out`. Returns its seq (0 = no frame yet)."""
+        # Detectors see the clean frame; drawing happens later, on the stream's own copy.
+        results = {d.name: d.process(self.small, ts) for d in self.detectors}
+
+        with self._lock:  # ~0.05 ms: one 230 KB copy
+            np.copyto(self.display, self.small)
+            self._results = results
+            self._published_seq = seq
+        self.last_seq = seq
+        return {"seq": seq, "ts": ts, "ms": (time.perf_counter() - t0) * 1000, "results": results}
+
+    def copy_small(self, out: np.ndarray) -> tuple[int, dict]:
+        """Copy the latest published small frame into `out`.
+
+        Returns (seq, results) for that same frame; seq 0 = no frame yet.
+        """
         with self._lock:
-            if self.last_seq == 0:
-                return 0
-            np.copyto(out, self.small)
-            return self.last_seq
+            if self._published_seq == 0:
+                return 0, {}
+            np.copyto(out, self.display)
+            return self._published_seq, self._results
 
     # --- background loop (used by tracker/api.py) ---------------------------
     def start(self, fps: float) -> "Pipeline":
@@ -119,27 +154,37 @@ class Pipeline:
             self._stop.wait(max(0.0, next_t - time.monotonic()))
 
 
-def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: bool) -> dict:
-    rss_before_camera = rss_mb()
+def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: bool,
+        detectors_cfg: dict | None) -> dict:
+    proc = psutil.Process()
+    rss_before_models = rss_mb()
+    detectors = load_detectors(detectors_cfg, (width, height))
+    rss_after_models = rss_mb()
+
     max_frames = int(duration * fps * 1.5) + 10
     # Per-frame measurements go into preallocated arrays, not growing lists.
     ms_log = np.zeros(max_frames)
+    det_ms_log = np.zeros(max_frames)
     rss_log = np.zeros(max_frames)
     fault_log = np.zeros(max_frames, dtype=np.int64)
+    present_log = np.zeros(max_frames, dtype=bool)
     n = 0
 
     with Camera() as cam:
-        pipe = Pipeline(cam, width, height, reuse=(mode == "reuse"))
+        pipe = Pipeline(cam, width, height, reuse=(mode == "reuse"), detectors=detectors)
         while cam.get_latest() is None:  # wait for the first frame
             time.sleep(0.01)
         rss_start = rss_mb()
+        names = [d.name for d in detectors] or ["none"]
 
         if not quiet:
             print(f"mode={mode}  {WIDTH}x{HEIGHT} -> {width}x{height} + gray  at {fps:g} fps "
-                  f"for {duration:g} s")
-            print(f"RSS before camera {rss_before_camera:.1f} MB, after start {rss_start:.1f} MB\n")
-            print(f"{'seq':>6} {'ms':>6} {'RSS MB':>7} {'faults':>7}")
+                  f"for {duration:g} s  detectors: {', '.join(names)}")
+            print(f"RSS before models {rss_before_models:.1f} MB, after models "
+                  f"{rss_after_models:.1f} MB, after camera start {rss_start:.1f} MB\n")
+            print(f"{'seq':>6} {'ms':>6} {'det ms':>7} {'RSS MB':>7} {'faults':>7}  presence")
 
+        proc.cpu_percent(None)  # start the CPU measurement window
         period = 1.0 / fps
         t0 = next_t = time.monotonic()
         while time.monotonic() - t0 < duration and n < max_frames:
@@ -148,72 +193,124 @@ def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: 
             f1 = minor_faults()
             if r is not None:
                 rss = rss_mb()
-                ms_log[n], rss_log[n], fault_log[n] = r["ms"], rss, f1 - f0
+                p = r["results"].get("presence")
+                det_ms = sum(res.get("ms", 0.0) for res in r["results"].values())
+                ms_log[n], det_ms_log[n], rss_log[n], fault_log[n] = r["ms"], det_ms, rss, f1 - f0
+                present_log[n] = bool(p and p["present"])
                 n += 1
                 if not quiet:
-                    print(f"{r['seq']:6d} {r['ms']:6.2f} {rss:7.1f} {f1 - f0:7d}")
+                    pres = "-" if p is None else (
+                        f"face {p['confidence']:.2f} {p['box']}" if p["present"] else "no face")
+                    print(f"{r['seq']:6d} {r['ms']:6.2f} {det_ms:7.2f} {rss:7.1f} {f1 - f0:7d}  {pres}")
             next_t += period
             time.sleep(max(0.0, next_t - time.monotonic()))
         elapsed = time.monotonic() - t0
+        cpu = proc.cpu_percent(None)
         cam_stats = cam.stats()
 
     ms, rss_v, faults = ms_log[:n], rss_log[:n], fault_log[:n]
     return {
         "mode": mode,
+        "detectors": names,
         "frames": n,
         "fps": n / elapsed,
         "ms_p50": float(np.percentile(ms, 50)),
         "ms_p95": float(np.percentile(ms, 95)),
-        "rss_before_camera": rss_before_camera,
+        "det_ms_p50": float(np.percentile(det_ms_log[:n], 50)),
+        "det_ms_p95": float(np.percentile(det_ms_log[:n], 95)),
+        "max_fps": 1000.0 / float(np.percentile(ms, 95)),
+        "cpu_pct": cpu,
+        "rss_before_models": rss_before_models,
+        "rss_after_models": rss_after_models,
         "rss_start": rss_start,
         "rss_end": float(rss_v[-1]),
         "rss_max": float(rss_v.max()),
         "faults_per_frame": float(faults.mean()),
+        "present_pct": 100.0 * float(present_log[:n].mean()),
         "camera_dropped": cam_stats["dropped"],
     }
 
 
 def print_summary(s: dict) -> None:
-    print(f"\n{s['frames']} frames at {s['fps']:.1f} fps (mode={s['mode']})")
-    print(f"processing ms : p50 {s['ms_p50']:.2f}   p95 {s['ms_p95']:.2f}")
-    print(f"RSS MB        : start {s['rss_start']:.1f}   end {s['rss_end']:.1f}   "
-          f"max {s['rss_max']:.1f}   growth {s['rss_end'] - s['rss_start']:+.1f}")
+    print(f"\n{s['frames']} frames at {s['fps']:.1f} fps (mode={s['mode']}, "
+          f"detectors: {', '.join(s['detectors'])})")
+    print(f"processing ms : p50 {s['ms_p50']:.2f}   p95 {s['ms_p95']:.2f}   "
+          f"(detectors p50 {s['det_ms_p50']:.2f}, p95 {s['det_ms_p95']:.2f})")
+    print(f"max fps       : {s['max_fps']:.0f} (from p95)   CPU {s['cpu_pct']:.1f}% of one core")
+    print(f"RSS MB        : models +{s['rss_after_models'] - s['rss_before_models']:.1f}   "
+          f"start {s['rss_start']:.1f}   end {s['rss_end']:.1f}   max {s['rss_max']:.1f}   "
+          f"growth {s['rss_end'] - s['rss_start']:+.1f}")
     print(f"page faults   : {s['faults_per_frame']:.1f} per frame")
+    if s["detectors"] != ["none"]:
+        print(f"face present  : {s['present_pct']:.0f}% of frames")
+
+
+def _run_child(args: list[str]) -> dict:
+    out = subprocess.run([sys.executable, "-m", "tracker.pipeline", *args, "--quiet", "--json"],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out.strip().splitlines()[-1])
+
+
+def _print_table(headers: list[str], results: list[dict], rows: list[tuple]) -> None:
+    print(f"\n{'':24}" + "".join(f"{h:>16}" for h in headers))
+    for label, fn in rows:
+        print(f"{label:24}" + "".join(f"{fn(r):>16}" for r in results))
 
 
 def compare(duration: float) -> None:
-    """Run each mode in its own fresh process so one can't affect the other's memory."""
+    """Buffer reuse vs alloc, each in its own fresh process (detectors off)."""
     results = []
     for mode in ("reuse", "alloc"):
         print(f"running mode={mode} for {duration:g} s ...", flush=True)
-        out = subprocess.run(
-            [sys.executable, "-m", "tracker.pipeline", "--mode", mode,
-             "--duration", str(duration), "--quiet", "--json"],
-            capture_output=True, text=True, check=True,
-        ).stdout
-        results.append(json.loads(out.strip().splitlines()[-1]))
+        results.append(_run_child(["--mode", mode, "--duration", str(duration), "--detectors", "off"]))
+    _print_table(["reuse (dst=)", "alloc (new)"], results, [
+        ("frames processed", lambda r: f"{r['frames']:.0f}"),
+        ("fps", lambda r: f"{r['fps']:.1f}"),
+        ("processing ms p50", lambda r: f"{r['ms_p50']:.2f}"),
+        ("processing ms p95", lambda r: f"{r['ms_p95']:.2f}"),
+        ("RSS at start MB", lambda r: f"{r['rss_start']:.1f}"),
+        ("RSS at end MB", lambda r: f"{r['rss_end']:.1f}"),
+        ("RSS max MB", lambda r: f"{r['rss_max']:.1f}"),
+        ("page faults / frame", lambda r: f"{r['faults_per_frame']:.1f}"),
+    ])
 
-    rows = [
-        ("frames processed", "frames", "{:.0f}"),
-        ("fps", "fps", "{:.1f}"),
-        ("processing ms p50", "ms_p50", "{:.2f}"),
-        ("processing ms p95", "ms_p95", "{:.2f}"),
-        ("RSS at start MB", "rss_start", "{:.1f}"),
-        ("RSS at end MB", "rss_end", "{:.1f}"),
-        ("RSS max MB", "rss_max", "{:.1f}"),
-        ("page faults / frame", "faults_per_frame", "{:.1f}"),
-    ]
-    print(f"\n{'':22}{'reuse (dst=)':>14}{'alloc (new)':>14}")
-    for label, key, fmt in rows:
-        print(f"{label:22}" + "".join(f"{fmt.format(r[key]):>14}" for r in results))
+
+def compare_detectors(duration: float) -> None:
+    """Detectors off vs on, each in its own fresh process, to measure their cost."""
+    results = []
+    for state in ("off", "on"):
+        print(f"running detectors={state} for {duration:g} s ...", flush=True)
+        results.append(_run_child(["--detectors", state, "--duration", str(duration)]))
+    off, on = results
+    _print_table(["detectors off", "detectors on"], results, [
+        ("frames processed", lambda r: f"{r['frames']:.0f}"),
+        ("fps", lambda r: f"{r['fps']:.1f}"),
+        ("processing ms p50", lambda r: f"{r['ms_p50']:.2f}"),
+        ("processing ms p95", lambda r: f"{r['ms_p95']:.2f}"),
+        ("max fps (from p95)", lambda r: f"{r['max_fps']:.0f}"),
+        ("CPU % of one core", lambda r: f"{r['cpu_pct']:.1f}"),
+        ("RSS model load MB", lambda r: f"+{r['rss_after_models'] - r['rss_before_models']:.1f}"),
+        ("RSS at start MB", lambda r: f"{r['rss_start']:.1f}"),
+        ("RSS at end MB", lambda r: f"{r['rss_end']:.1f}"),
+        ("RSS max MB", lambda r: f"{r['rss_max']:.1f}"),
+        ("face present % frames", lambda r: f"{r['present_pct']:.0f}" if r["detectors"] != ["none"] else "-"),
+    ])
+    print(f"\ncost of {', '.join(on['detectors'])}: "
+          f"+{on['ms_p50'] - off['ms_p50']:.1f} ms/frame (p50), "
+          f"+{on['cpu_pct'] - off['cpu_pct']:.1f}% CPU, "
+          f"+{on['rss_max'] - off['rss_max']:.1f} MB RSS (max)")
 
 
 def main() -> None:
-    cfg = load_config().get("pipeline", {})
-    parser = argparse.ArgumentParser(description="Downscale + grayscale pipeline (no detectors).")
+    cfg = load_config()
+    pcfg = cfg.get("pipeline", {})
+    parser = argparse.ArgumentParser(description="Downscale + grayscale + detectors pipeline.")
     parser.add_argument("--mode", choices=("reuse", "alloc"), default="reuse")
+    parser.add_argument("--detectors", choices=("on", "off"), default="on",
+                        help="on = the detectors enabled in config.yaml")
     parser.add_argument("--duration", type=float, default=60)
-    parser.add_argument("--compare", action="store_true", help="run reuse and alloc, print a table")
+    parser.add_argument("--compare", action="store_true", help="reuse vs alloc table")
+    parser.add_argument("--compare-detectors", action="store_true", help="detectors off vs on table")
     parser.add_argument("--quiet", action="store_true", help="no per-frame lines")
     parser.add_argument("--json", action="store_true", help="print the summary as one JSON line")
     args = parser.parse_args()
@@ -221,10 +318,15 @@ def main() -> None:
     if args.compare:
         compare(args.duration)
         return
-    s = run(args.mode, args.duration, cfg.get("fps", 10), cfg.get("width", 320),
-            cfg.get("height", 240), args.quiet)
-    print(json.dumps(s) if args.json else "", end="\n" if args.json else "")
-    if not args.json:
+    if args.compare_detectors:
+        compare_detectors(args.duration)
+        return
+    s = run(args.mode, args.duration, pcfg.get("fps", 10), pcfg.get("width", 320),
+            pcfg.get("height", 240), args.quiet,
+            cfg.get("detectors") if args.detectors == "on" else None)
+    if args.json:
+        print(json.dumps(s))
+    else:
         print_summary(s)
 
 

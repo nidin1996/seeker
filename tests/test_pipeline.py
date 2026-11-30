@@ -3,7 +3,9 @@
 import cv2
 import numpy as np
 
-from tracker.pipeline import Pipeline, load_config
+import pytest
+
+from tracker.pipeline import Pipeline, load_config, load_detectors
 
 SRC = (48, 64, 3)  # small synthetic "camera" frame (h, w, c)
 W, H = 32, 24      # processing size
@@ -95,12 +97,13 @@ def test_config_has_pipeline_settings():
 def test_copy_small_returns_a_copy_and_seq():
     cam, pipe = make()
     out = np.empty((H, W, 3), np.uint8)
-    assert pipe.copy_small(out) == 0          # no frame yet
+    assert pipe.copy_small(out) == (0, {})    # no frame yet
     cam.advance()
     pipe.step()
-    assert pipe.copy_small(out) == 1
+    seq, results = pipe.copy_small(out)
+    assert (seq, results) == (1, {})          # no detectors configured
     np.testing.assert_array_equal(out, pipe.small)
-    assert out is not pipe.small              # caller owns its copy
+    assert out is not pipe.small and out is not pipe.display   # caller owns its copy
 
 
 def test_background_thread_processes_and_stops():
@@ -114,3 +117,44 @@ def test_background_thread_processes_and_stops():
     pipe.stop()
     assert pipe.last_seq == 1
     assert pipe._thread is None
+
+
+class FakeDetector:
+    """Records what it was given; reports the frame's mean value as its 'confidence'."""
+    name = "fake"
+
+    def __init__(self):
+        self.seen = []
+
+    def process(self, frame, ts):
+        self.seen.append((frame.shape, ts))
+        return {"confidence": float(frame.mean()), "ms": 0.1}
+
+
+def test_detectors_run_on_small_frame_and_results_match_published_frame():
+    cam = FakeCamera()
+    det = FakeDetector()
+    pipe = Pipeline(cam, W, H, src_shape=SRC, detectors=[det])
+    out = np.empty((H, W, 3), np.uint8)
+    for _ in range(3):
+        cam.advance()
+        r = pipe.step()
+        seq, results = pipe.copy_small(out)
+        assert seq == r["seq"]
+        # the published results were computed from exactly the published frame
+        assert results["fake"]["confidence"] == pytest.approx(float(out.mean()))
+    assert det.seen == [((H, W, 3), 1.0), ((H, W, 3), 2.0), ((H, W, 3), 3.0)]
+
+
+def test_load_detectors_only_loads_enabled_ones():
+    assert load_detectors({"presence": {"enabled": False}}, (W, H)) == []
+    assert load_detectors(None, (W, H)) == []
+    with pytest.raises(ValueError):
+        load_detectors({"teleport": {"enabled": True}}, (W, H))
+
+
+def test_config_enables_presence_with_a_model():
+    det = load_config()["detectors"]["presence"]
+    assert det["enabled"] is True
+    assert det["model"].endswith(".onnx")
+    assert 0 < det["min_confidence"] < 1
