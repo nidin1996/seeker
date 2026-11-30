@@ -35,7 +35,7 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - Project folder on the Pi: `~/seeker`
 - I develop over **VS Code Remote-SSH** from my Mac. Claude Code runs on the Pi inside that VS Code window.
 - Python virtual environment **`.seeker`** at `~/seeker/.seeker`: activate with `source ~/seeker/.seeker/bin/activate`. If it isn't there, run `which python` / ask me; don't create a new venv.
-- Install with `pip` inside that venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (MediaPipe needs it). Never add `opencv-python` or `opencv-python-headless`: they all install into the same `cv2/` folder and break each other.
+- Install with `pip` inside that venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (contrib adds `cv2.face` Facemark, a candidate for gaze/drowsy). Never add `opencv-python` or `opencv-python-headless`: they all install into the same `cv2/` folder and break each other.
 - No monitor on the Pi: never call `cv2.imshow` or open GUI windows. Debug views go through the MJPEG stream. VS Code forwards the port, so I open `http://localhost:8000/stream` on the Mac.
 - Don't run `sudo` or apt installs without asking me first.
 - **MediaPipe does not run on this Pi 4.** Every mediapipe wheel for Python 3.13 on ARM (1.0.0–1.2.3) is built with AES CPU instructions; the Pi 4's Cortex-A72 has none, so it crashes with `compiled with aes enabled`. `import mediapipe` works, but creating any detector crashes. Use OpenCV models (`cv2.FaceDetectorYN`, `cv2.face` Facemark) or NCNN instead, and ask me before choosing a replacement for a MediaPipe model.
@@ -51,9 +51,10 @@ The Pi has limited memory and nothing image-like may touch the disk.
 - The MJPEG debug stream encodes in memory (`cv2.imencode`) and only while a client is connected.
 - **Measure every step:** report process RSS (`psutil`) and `free -m` before and after. RSS must not grow over a 5-minute run (no leaks).
 - Budget: processing 5–10 fps, CPU under about 70%, temperature under 75 °C (`vcgencmd measure_temp`).
+- **OpenCV threads:** `pipeline.opencv_threads: 1` in `config.yaml`. With 4 threads YuNet is 30% faster but costs 2.6x the CPU; at 10 fps one thread fits easily. Raise it only if p95 processing time nears `1000/fps` ms (see `analytics/README.md`).
 
 ## Memory caps
-Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing all libraries (cv2, numpy, mediapipe, ncnn, fastapi, psutil) costs about 136 MB RSS. Camera + pipeline without detectors: about 66 MB RSS. With presence (YuNet): about 79 MB RSS (+5.5 MB model, +7 MB DNN working memory after the first frames).
+Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing all libraries (cv2, numpy, ncnn, fastapi, uvicorn, yaml, psutil) costs about 90 MB RSS (mediapipe removed). Camera + pipeline without detectors: about 66 MB RSS. With presence (YuNet): about 79 MB RSS (+5.5 MB model, +7 MB DNN working memory after the first frames).
 - **Tracker process (`tracker.main`): target RSS ≤ 512 MB, hard cap 1 GB.** Leaves ≥ 4.5 GB for the OS, VS Code Remote server and page cache.
 - **API process (`uvicorn tracker.api:app`), if run separately: RSS ≤ 256 MB.**
 - **Leak rule:** after 60 s warm-up, RSS may grow by at most 20 MB over a 5-minute run. Anything more is a leak to fix, not to cap.
