@@ -85,6 +85,7 @@ Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unus
     config.yaml
   config.yaml           # Pi thresholds, fps, enabled detectors
   tests/                # pytest with synthetic arrays or fake timestamps, no stored images
+    README.md           # every test explained + latest pytest results (update when tests change)
 ```
 Each detector exposes `process(frame, ts) -> dict`, holds its model, and keeps no global state.
 
