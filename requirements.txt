@@ -1,0 +1,23 @@
+# Seeker tracker (Raspberry Pi 4, Python 3.13, aarch64)
+# Install inside the venv:  python -m pip install -r requirements.txt
+# After installing, pin exact versions with:  python -m pip freeze > requirements.lock
+
+# --- Already installed: keep these exact versions ---
+# Only ONE OpenCV package: don't add opencv-python or opencv-python-headless (they share cv2/).
+opencv-contrib-python==5.1.0.95  # superset of opencv-python, required by mediapipe; capture, resize, solvePnP, imencode for the MJPEG stream
+numpy==2.5.5              # frames are numpy arrays; buffers we can reuse
+
+# --- Detectors ---
+mediapipe                 # Face Detection (presence), Face Mesh (gaze/drowsy), Hands (drinking)
+ncnn                      # runs YOLO-nano on the CPU; much lighter than PyTorch on a Pi
+
+# --- Service / API ---
+fastapi                   # /stream, /screen, /sessions, /summary
+uvicorn                   # ASGI server for FastAPI
+
+# --- Config & monitoring ---
+pyyaml                    # reads config.yaml
+psutil                    # process memory (RSS) and CPU for --stats
+
+# --- Tests ---
+pytest

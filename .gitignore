@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual envs
+.venv/
+venv/
+.seeker/
+
+# Captured media / runtime output
+photos/
+*.jpg
+*.png
+*.mp4
+*.avi
+logs/
+*.log
+
+# Env / secrets
+.env
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Project venv per CLAUDE.md (~/seeker/.seeker); .seeker/ is ignored above
+
+# Runtime data (SQLite event store)
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated analytics reports (keep only history.csv)
+analytics/reports/*
+!analytics/reports/history.csv
