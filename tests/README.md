@@ -20,6 +20,8 @@ No camera and no web server: the stream generator gets a `FakePipe` (a new synth
 | `test_parts_are_valid_320x240_jpegs` | Each part has the `--frame` boundary, a correct `Content-Length`, a JPEG start marker, and decodes back to 320x240 | Browsers only show MJPEG if this format is exact |
 | `test_stops_when_client_disconnects_and_counts_clients` | Encoding stops when the client leaves, and the client count goes back to 0 | "Encode only while a client is connected" |
 | `test_no_new_frame_means_nothing_is_encoded` | The same frame number is encoded only once | No CPU spent re-encoding an unchanged frame |
+| `test_stream_ends_when_server_shuts_down` | When the shutdown flag is set, the stream ends by itself even though the client is still connected | Ctrl+C on uvicorn used to hang forever while a browser tab was open |
+| `test_shutdown_hook_sets_flag_and_calls_previous_handler` | The signal hook sets the flag **and** still calls uvicorn's own handler | uvicorn still shuts down normally; we only add the flag |
 | `test_stream_refuses_other_devices_on_the_network` | A request from `192.168.1.42` gets HTTP 403 | The camera view isn't open to the whole Wi-Fi |
 
 ### `test_capture.py`: `tracker/capture.py` (single-slot `Camera`)
@@ -50,26 +52,28 @@ Uses `FakeCamera`, a stand-in for `Camera.get_latest(out)` that returns a 64x48 
 
 ## Latest results
 
-**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0: **18 passed in 1.34 s**
+**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0: **20 passed in 1.29 s**
 
 ```
-tests/test_api.py::test_parts_are_valid_320x240_jpegs PASSED                          [  6%]
-tests/test_api.py::test_stops_when_client_disconnects_and_counts_clients PASSED       [ 11%]
-tests/test_api.py::test_no_new_frame_means_nothing_is_encoded PASSED                  [ 17%]
-tests/test_api.py::test_stream_refuses_other_devices_on_the_network PASSED            [ 22%]
-tests/test_capture.py::test_no_frame_before_first_capture PASSED                      [ 28%]
-tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED          [ 33%]
-tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED            [ 39%]
-tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED              [ 44%]
-tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED                 [ 50%]
-tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED                      [ 56%]
-tests/test_pipeline.py::test_no_frame_returns_none PASSED                             [ 61%]
-tests/test_pipeline.py::test_output_shapes_and_values PASSED                          [ 67%]
-tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED                 [ 72%]
-tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED                [ 78%]
-tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED            [ 83%]
-tests/test_pipeline.py::test_config_has_pipeline_settings PASSED                      [ 89%]
-tests/test_pipeline.py::test_copy_small_returns_a_copy_and_seq PASSED                 [ 94%]
+tests/test_api.py::test_parts_are_valid_320x240_jpegs PASSED                          [  5%]
+tests/test_api.py::test_stops_when_client_disconnects_and_counts_clients PASSED       [ 10%]
+tests/test_api.py::test_no_new_frame_means_nothing_is_encoded PASSED                  [ 15%]
+tests/test_api.py::test_stream_ends_when_server_shuts_down PASSED                     [ 20%]
+tests/test_api.py::test_shutdown_hook_sets_flag_and_calls_previous_handler PASSED     [ 25%]
+tests/test_api.py::test_stream_refuses_other_devices_on_the_network PASSED            [ 30%]
+tests/test_capture.py::test_no_frame_before_first_capture PASSED                      [ 35%]
+tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED          [ 40%]
+tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED            [ 45%]
+tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED              [ 50%]
+tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED                 [ 55%]
+tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED                      [ 60%]
+tests/test_pipeline.py::test_no_frame_returns_none PASSED                             [ 65%]
+tests/test_pipeline.py::test_output_shapes_and_values PASSED                          [ 70%]
+tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED                 [ 75%]
+tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED                [ 80%]
+tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED            [ 85%]
+tests/test_pipeline.py::test_config_has_pipeline_settings PASSED                      [ 90%]
+tests/test_pipeline.py::test_copy_small_returns_a_copy_and_seq PASSED                 [ 95%]
 tests/test_pipeline.py::test_background_thread_processes_and_stops PASSED             [100%]
 ```
 
@@ -78,6 +82,7 @@ tests/test_pipeline.py::test_background_thread_processes_and_stops PASSED       
 ### Earlier runs
 | Date | Commit | Result |
 |---|---|---|
+| 2026-11-30 | `23b6303` | 18 passed in 1.34 s (before the shutdown fix) |
 | 2026-11-30 | `e548672` | 12 passed in 0.55 s (capture + pipeline) |
 | 2026-11-30 | `4d4c6aa` | 6 passed in 0.38 s (capture only) |
 
