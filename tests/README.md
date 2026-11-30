@@ -12,6 +12,16 @@ pytest -v          # one line per test
 
 ## All tests
 
+### `test_api.py`: `tracker/api.py` (`/stream` MJPEG endpoint)
+No camera and no web server: the stream generator gets a `FakePipe` (a new synthetic 320x240 frame on every call) and a `FakeRequest` that can simulate the browser closing. The 403 test sends a request straight into the ASGI app, so `httpx` isn't needed.
+
+| Test | What it checks | Why it matters |
+|---|---|---|
+| `test_parts_are_valid_320x240_jpegs` | Each part has the `--frame` boundary, a correct `Content-Length`, a JPEG start marker, and decodes back to 320x240 | Browsers only show MJPEG if this format is exact |
+| `test_stops_when_client_disconnects_and_counts_clients` | Encoding stops when the client leaves, and the client count goes back to 0 | "Encode only while a client is connected" |
+| `test_no_new_frame_means_nothing_is_encoded` | The same frame number is encoded only once | No CPU spent re-encoding an unchanged frame |
+| `test_stream_refuses_other_devices_on_the_network` | A request from `192.168.1.42` gets HTTP 403 | The camera view isn't open to the whole Wi-Fi |
+
 ### `test_capture.py`: `tracker/capture.py` (single-slot `Camera`)
 Uses `FakeCapture`, a stand-in for `cv2.VideoCapture` whose frames are tiny 8x6 arrays filled with the frame number. Most tests drive the capture by hand (`_capture_once()`) instead of starting the thread, so the results don't depend on timing.
 
@@ -35,35 +45,45 @@ Uses `FakeCamera`, a stand-in for `Camera.get_latest(out)` that returns a 64x48 
 | `test_reuse_writes_into_the_same_buffers` | After 5 frames, `frame`, `small` and `gray` are the same array objects and hold the newest result | `dst=` really writes in place; nothing is allocated per frame |
 | `test_alloc_mode_makes_new_arrays_each_frame` | Alloc mode gets a new array every frame | Proves the comparison mode really allocates, so the comparison is fair |
 | `test_config_has_pipeline_settings` | `config.yaml` has `pipeline.fps` between 5 and 10 and a 320x240 size | Guards the CLAUDE.md budget |
+| `test_copy_small_returns_a_copy_and_seq` | `copy_small(out)` returns 0 before the first frame, then the frame number, and fills the caller's own array | The stream reads a consistent copy, never the live array |
+| `test_background_thread_processes_and_stops` | `start(fps)` processes frames in a thread, and `stop()` ends it | The API can run the pipeline and shut it down cleanly |
 
 ## Latest results
 
-**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0: **12 passed in 0.55 s**
+**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0: **18 passed in 1.34 s**
 
 ```
-tests/test_capture.py::test_no_frame_before_first_capture PASSED              [  8%]
-tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED  [ 16%]
-tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED    [ 25%]
-tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED      [ 33%]
-tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED         [ 41%]
-tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED              [ 50%]
-tests/test_pipeline.py::test_no_frame_returns_none PASSED                     [ 58%]
-tests/test_pipeline.py::test_output_shapes_and_values PASSED                  [ 66%]
-tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED         [ 75%]
-tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED        [ 83%]
-tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED    [ 91%]
-tests/test_pipeline.py::test_config_has_pipeline_settings PASSED              [100%]
+tests/test_api.py::test_parts_are_valid_320x240_jpegs PASSED                          [  6%]
+tests/test_api.py::test_stops_when_client_disconnects_and_counts_clients PASSED       [ 11%]
+tests/test_api.py::test_no_new_frame_means_nothing_is_encoded PASSED                  [ 17%]
+tests/test_api.py::test_stream_refuses_other_devices_on_the_network PASSED            [ 22%]
+tests/test_capture.py::test_no_frame_before_first_capture PASSED                      [ 28%]
+tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED          [ 33%]
+tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED            [ 39%]
+tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED              [ 44%]
+tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED                 [ 50%]
+tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED                      [ 56%]
+tests/test_pipeline.py::test_no_frame_returns_none PASSED                             [ 61%]
+tests/test_pipeline.py::test_output_shapes_and_values PASSED                          [ 67%]
+tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED                 [ 72%]
+tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED                [ 78%]
+tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED            [ 83%]
+tests/test_pipeline.py::test_config_has_pipeline_settings PASSED                      [ 89%]
+tests/test_pipeline.py::test_copy_small_returns_a_copy_and_seq PASSED                 [ 94%]
+tests/test_pipeline.py::test_background_thread_processes_and_stops PASSED             [100%]
 ```
 
-The slowest test is `test_thread_runs_and_stops_cleanly` at 0.01 s; every other test takes under 5 ms.
+`test_background_thread_processes_and_stops` and the `/stream` tests start real threads, which is why this run takes about 1 s instead of 0.5 s.
 
 ### Earlier runs
 | Date | Commit | Result |
 |---|---|---|
+| 2026-11-30 | `e548672` | 12 passed in 0.55 s (capture + pipeline) |
 | 2026-11-30 | `4d4c6aa` | 6 passed in 0.38 s (capture only) |
 
 ## Hardware checks (not pytest)
 These need the real camera, so they aren't unit tests. Their results live with the tools:
 - `python -m tracker.capture --stats`: fps, RSS and dropped frames over 5 minutes, with a leak check.
 - `python -m tracker.pipeline --compare`: buffer reuse against new arrays every frame (memory, processing time, page faults).
+- `uvicorn tracker.api:app --host 0.0.0.0 --port 8000`, then open `http://localhost:8000/stream` on the Mac: the live 320x240 view.
 - `python -m analytics.camera_warmup`: camera start-up time. Results are in [`../analytics/README.md`](../analytics/README.md).
