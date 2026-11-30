@@ -24,6 +24,33 @@ Synthetic arrays only. A test image of a real face would break the "no stored im
 | `test_blank_frame_has_no_face` | The real model finds no face in a black frame and passes `ts` through | No false face in an empty, dark image |
 | `test_noise_frame_gives_valid_result_and_handles_other_sizes` | On random noise at 320x240 and 160x120, the result has the right fields, confidence is between 0 and 1, and any box stays inside the frame | Works on any input; the resize path (`setInputSize`) works |
 
+### `test_store.py`: `tracker/store.py` (SQLite sessions and events)
+Each test gets its own temporary database file (`tmp_path`), so nothing touches `data/seeker.db`.
+
+| Test | What it checks | Why it matters |
+|---|---|---|
+| `test_creates_schema_with_wal_and_version` | Missing folders are created; the tables exist; WAL mode and `user_version = 1` are set; opening again is harmless | The tracker, API and CLI can share the file, and future schema changes can be detected |
+| `test_start_and_stop_session` | Start stores topic, time and `manual`; stop sets end time, `ended_by` and duration | The basic session lifecycle |
+| `test_only_one_open_session` | A second start while one is open raises `SessionError` naming the open session; after stop it works | No overlapping sessions |
+| `test_two_processes_starting_at_once_only_one_wins` | 8 threads with their own `Store` start at the same time: exactly one succeeds | The database itself enforces it, not just a check in Python |
+| `test_stop_without_open_session` | Stop with nothing open raises a clear `SessionError` | Friendly CLI error |
+| `test_stop_never_ends_before_start` | A stop time before the start (clock jumped back) is clamped to the start | No negative durations |
+| `test_auto_session_without_topic_and_trigger_names` | A camera-started session has no topic; `ended_by` can be `mac`; unknown triggers are rejected | Ready for automatic sessions |
+| `test_events_stored_in_time_order_per_session` | Events come back sorted by `ts` per session; events outside a session are kept with `session_id` NULL; `event_count` is right | The timeline for `/sessions/{id}/events` |
+| `test_value_keeps_numbers_and_text` | `value` keeps `7.5` as a float and `"distraction"` as text | One column for durations, EAR values and categories |
+| `test_event_for_unknown_session_is_rejected` | An event pointing at a session that doesn't exist raises `IntegrityError` | Foreign keys are on |
+| `test_list_sessions_newest_first` | Sessions are listed newest first; an unknown id gives `None` | For `GET /sessions` |
+
+### `test_sessions.py`: `python -m tracker.sessions` (CLI)
+
+| Test | What it checks | Why it matters |
+|---|---|---|
+| `test_start_then_stop` | `start linear algebra` prints `Started session 1: "linear algebra"`; `stop` prints the topic and event count | Multi-word topics work |
+| `test_second_start_is_refused_with_hint` | A second start exits with 1 and tells you to run `python -m tracker.sessions stop` | Clear next step |
+| `test_stop_with_nothing_open` | Exits with 1 and says no session is open | No silent failure |
+| `test_start_needs_a_topic` | `start` without a topic is an argument error | Manual sessions always have a name |
+| `test_fmt_duration` | 65 s gives `1 min 05 s`; 3 h 7 min gives `3 h 07 min` | Readable output |
+
 ### `test_events.py`: `tracker/events.py` (debouncing presence into events)
 Only fake timestamps and `True`/`False` readings, mostly at an exact 10 fps (`ts = start + i/10`). Thresholds come from `config.yaml` (`events.presence`): present after 3 s, absent after 10 s, flicker tolerance 0.5 s, gap reset 2 s.
 
@@ -91,61 +118,78 @@ Uses `FakeCamera`, a stand-in for `Camera.get_latest(out)` that returns a 64x48 
 
 ## Latest results
 
-**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0, YuNet model present: **47 passed in 1.46 s**
+**2026-11-30**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0, YuNet model present: **63 passed in 1.66 s**
 
 ```
 tests/test_api.py::test_parts_are_valid_320x240_jpegs PASSED                                [  2%]
-tests/test_api.py::test_stops_when_client_disconnects_and_counts_clients PASSED             [  4%]
-tests/test_api.py::test_no_new_frame_means_nothing_is_encoded PASSED                        [  6%]
-tests/test_api.py::test_stream_ends_when_server_shuts_down PASSED                           [  9%]
-tests/test_api.py::test_shutdown_hook_sets_flag_and_calls_previous_handler PASSED           [ 11%]
-tests/test_api.py::test_stream_refuses_other_devices_on_the_network PASSED                  [ 13%]
-tests/test_api.py::test_overlay_draws_box_on_client_copy_only PASSED                        [ 15%]
-tests/test_api.py::test_overlay_without_face_writes_label_and_no_box PASSED                 [ 17%]
-tests/test_capture.py::test_no_frame_before_first_capture PASSED                            [ 19%]
-tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED                [ 21%]
-tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED                  [ 23%]
-tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED                    [ 26%]
-tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED                       [ 28%]
-tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED                            [ 30%]
-tests/test_events.py::test_present_after_3_s_not_before PASSED                              [ 32%]
-tests/test_events.py::test_no_repeated_events_while_state_holds PASSED                      [ 34%]
-tests/test_events.py::test_absent_after_10_s_but_not_after_9_9_s PASSED                     [ 36%]
-tests/test_events.py::test_single_missed_frame_does_not_reset_present_count PASSED          [ 38%]
-tests/test_events.py::test_miss_of_half_a_second_does_reset_present_count PASSED            [ 40%]
-tests/test_events.py::test_single_false_face_frame_does_not_reset_absent_count PASSED       [ 43%]
-tests/test_events.py::test_gap_restarts_the_count_and_does_not_duplicate_events PASSED      [ 45%]
-tests/test_events.py::test_gap_is_not_counted_as_absence PASSED                             [ 47%]
-tests/test_events.py::test_protocol_timeline_sit_leave_return PASSED                        [ 49%]
-tests/test_events.py::test_irregular_frame_rate_gives_same_events PASSED                    [ 51%]
-tests/test_events.py::test_first_event_can_be_absent PASSED                                 [ 53%]
-tests/test_events.py::test_timestamps_must_not_go_backwards PASSED                          [ 55%]
-tests/test_events.py::test_invalid_thresholds_are_rejected PASSED                           [ 57%]
-tests/test_events.py::test_config_matches_claude_md_thresholds PASSED                       [ 60%]
-tests/test_events.py::test_returning_during_threshold_window_never_fires_late_event PASSED  [ 62%]
-tests/test_pipeline.py::test_no_frame_returns_none PASSED                                   [ 64%]
-tests/test_pipeline.py::test_output_shapes_and_values PASSED                                [ 66%]
-tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED                       [ 68%]
-tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED                      [ 70%]
-tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED                  [ 72%]
-tests/test_pipeline.py::test_config_has_pipeline_settings PASSED                            [ 74%]
-tests/test_pipeline.py::test_copy_small_returns_a_copy_and_seq PASSED                       [ 77%]
-tests/test_pipeline.py::test_background_thread_processes_and_stops PASSED                   [ 79%]
-tests/test_pipeline.py::test_detectors_run_on_small_frame_and_results_match_published_frame PASSED[ 81%]
-tests/test_pipeline.py::test_load_detectors_only_loads_enabled_ones PASSED                  [ 83%]
-tests/test_pipeline.py::test_config_enables_presence_with_a_model PASSED                    [ 85%]
-tests/test_pipeline.py::test_opencv_threads_option PASSED                                   [ 87%]
-tests/test_presence.py::test_summarize_no_faces PASSED                                      [ 89%]
-tests/test_presence.py::test_summarize_picks_largest_face PASSED                            [ 91%]
-tests/test_presence.py::test_summarize_clips_box_to_frame PASSED                            [ 94%]
-tests/test_presence.py::test_missing_model_gives_clear_error PASSED                         [ 96%]
-tests/test_presence.py::test_blank_frame_has_no_face PASSED                                 [ 98%]
-tests/test_presence.py::test_noise_frame_gives_valid_result_and_handles_other_sizes PASSED  [100%]
+tests/test_api.py::test_stops_when_client_disconnects_and_counts_clients PASSED             [  3%]
+tests/test_api.py::test_no_new_frame_means_nothing_is_encoded PASSED                        [  5%]
+tests/test_api.py::test_stream_ends_when_server_shuts_down PASSED                           [  6%]
+tests/test_api.py::test_shutdown_hook_sets_flag_and_calls_previous_handler PASSED           [  8%]
+tests/test_api.py::test_stream_refuses_other_devices_on_the_network PASSED                  [ 10%]
+tests/test_api.py::test_overlay_draws_box_on_client_copy_only PASSED                        [ 11%]
+tests/test_api.py::test_overlay_without_face_writes_label_and_no_box PASSED                 [ 13%]
+tests/test_capture.py::test_no_frame_before_first_capture PASSED                            [ 14%]
+tests/test_capture.py::test_slot_keeps_only_newest_and_counts_dropped PASSED                [ 16%]
+tests/test_capture.py::test_reading_twice_does_not_count_as_dropped PASSED                  [ 17%]
+tests/test_capture.py::test_get_latest_copies_into_callers_buffer PASSED                    [ 19%]
+tests/test_capture.py::test_buffers_are_reused_not_reallocated PASSED                       [ 21%]
+tests/test_capture.py::test_thread_runs_and_stops_cleanly PASSED                            [ 22%]
+tests/test_events.py::test_present_after_3_s_not_before PASSED                              [ 24%]
+tests/test_events.py::test_no_repeated_events_while_state_holds PASSED                      [ 25%]
+tests/test_events.py::test_absent_after_10_s_but_not_after_9_9_s PASSED                     [ 27%]
+tests/test_events.py::test_single_missed_frame_does_not_reset_present_count PASSED          [ 29%]
+tests/test_events.py::test_miss_of_half_a_second_does_reset_present_count PASSED            [ 30%]
+tests/test_events.py::test_single_false_face_frame_does_not_reset_absent_count PASSED       [ 32%]
+tests/test_events.py::test_gap_restarts_the_count_and_does_not_duplicate_events PASSED      [ 33%]
+tests/test_events.py::test_gap_is_not_counted_as_absence PASSED                             [ 35%]
+tests/test_events.py::test_protocol_timeline_sit_leave_return PASSED                        [ 37%]
+tests/test_events.py::test_irregular_frame_rate_gives_same_events PASSED                    [ 38%]
+tests/test_events.py::test_first_event_can_be_absent PASSED                                 [ 40%]
+tests/test_events.py::test_timestamps_must_not_go_backwards PASSED                          [ 41%]
+tests/test_events.py::test_invalid_thresholds_are_rejected PASSED                           [ 43%]
+tests/test_events.py::test_config_matches_claude_md_thresholds PASSED                       [ 44%]
+tests/test_events.py::test_returning_during_threshold_window_never_fires_late_event PASSED  [ 46%]
+tests/test_pipeline.py::test_no_frame_returns_none PASSED                                   [ 48%]
+tests/test_pipeline.py::test_output_shapes_and_values PASSED                                [ 49%]
+tests/test_pipeline.py::test_same_frame_is_not_processed_twice PASSED                       [ 51%]
+tests/test_pipeline.py::test_reuse_writes_into_the_same_buffers PASSED                      [ 52%]
+tests/test_pipeline.py::test_alloc_mode_makes_new_arrays_each_frame PASSED                  [ 54%]
+tests/test_pipeline.py::test_config_has_pipeline_settings PASSED                            [ 56%]
+tests/test_pipeline.py::test_copy_small_returns_a_copy_and_seq PASSED                       [ 57%]
+tests/test_pipeline.py::test_background_thread_processes_and_stops PASSED                   [ 59%]
+tests/test_pipeline.py::test_detectors_run_on_small_frame_and_results_match_published_frame PASSED[ 60%]
+tests/test_pipeline.py::test_load_detectors_only_loads_enabled_ones PASSED                  [ 62%]
+tests/test_pipeline.py::test_config_enables_presence_with_a_model PASSED                    [ 63%]
+tests/test_pipeline.py::test_opencv_threads_option PASSED                                   [ 65%]
+tests/test_presence.py::test_summarize_no_faces PASSED                                      [ 67%]
+tests/test_presence.py::test_summarize_picks_largest_face PASSED                            [ 68%]
+tests/test_presence.py::test_summarize_clips_box_to_frame PASSED                            [ 70%]
+tests/test_presence.py::test_missing_model_gives_clear_error PASSED                         [ 71%]
+tests/test_presence.py::test_blank_frame_has_no_face PASSED                                 [ 73%]
+tests/test_presence.py::test_noise_frame_gives_valid_result_and_handles_other_sizes PASSED  [ 75%]
+tests/test_sessions.py::test_start_then_stop PASSED                                         [ 76%]
+tests/test_sessions.py::test_second_start_is_refused_with_hint PASSED                       [ 78%]
+tests/test_sessions.py::test_stop_with_nothing_open PASSED                                  [ 79%]
+tests/test_sessions.py::test_start_needs_a_topic PASSED                                     [ 81%]
+tests/test_sessions.py::test_fmt_duration PASSED                                            [ 83%]
+tests/test_store.py::test_creates_schema_with_wal_and_version PASSED                        [ 84%]
+tests/test_store.py::test_start_and_stop_session PASSED                                     [ 86%]
+tests/test_store.py::test_only_one_open_session PASSED                                      [ 87%]
+tests/test_store.py::test_two_processes_starting_at_once_only_one_wins PASSED               [ 89%]
+tests/test_store.py::test_stop_without_open_session PASSED                                  [ 90%]
+tests/test_store.py::test_stop_never_ends_before_start PASSED                               [ 92%]
+tests/test_store.py::test_auto_session_without_topic_and_trigger_names PASSED               [ 94%]
+tests/test_store.py::test_events_stored_in_time_order_per_session PASSED                    [ 95%]
+tests/test_store.py::test_value_keeps_numbers_and_text PASSED                               [ 97%]
+tests/test_store.py::test_event_for_unknown_session_is_rejected PASSED                      [ 98%]
+tests/test_store.py::test_list_sessions_newest_first PASSED                                 [100%]
 ```
 
 ### Earlier runs
 | Date | Commit | Result |
 |---|---|---|
+| 2026-11-30 | `b9999d7` | 47 passed in 1.46 s (before store and sessions) |
 | 2026-11-30 | `1b9ee15` | 32 passed in 1.53 s (before events) |
 | 2026-11-30 | `3e47be5` | 31 passed in 1.56 s (presence, before the threads option) |
 | 2026-11-30 | `7e254cc` | 20 passed in 1.29 s (before presence) |
