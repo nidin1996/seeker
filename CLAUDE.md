@@ -15,6 +15,13 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - After the step, tell me exactly how to run its **Check**, then **stop and wait** for me to confirm it passed.
 - Keep each change small enough to read in a few minutes. If a step turns out bigger, split it and ask.
 
+## Git: commit every changed file
+- **Always commit after changing files: one commit per file**, so each file's history stays readable and easy to revert.
+- Message: short imperative summary naming the file and what changed, e.g. `tracker/capture.py: grab one frame into RAM`. Add a body that explains *why* when it isn't obvious.
+- Check `git status` first and stage only that file (`git add <file>`), never `git add -A`. Never commit the venv, `.env`, images or generated reports (see `.gitignore`).
+- If a change only makes sense with another file (e.g. a new module and its test), say so and commit them together.
+- **Don't push**: I push myself (`git push`).
+
 ## Environment
 - Project folder on the Pi: `~/seeker`
 - I develop over **VS Code Remote-SSH** from my Mac. Claude Code runs on the Pi inside that VS Code window.
@@ -64,6 +71,8 @@ Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unus
     api.py              # FastAPI: /stream, /screen (POST), /sessions, /summary
     main.py
   analytics/            # how well does detection work? (numbers only, see Analytics section)
+    README.md           # how to run each analytics tool + latest measured results
+    camera_warmup.py    # camera start-up timing: open, first frame, exposure settled (N rounds)
     signals.py          # per-frame numeric log: confidences, angles, EAR, latency, fps, RSS, temp
     labels.py           # ground truth: hotkey labeller in the terminal
     protocol.py         # scripted test runs: tells me what to do and when = automatic ground truth
