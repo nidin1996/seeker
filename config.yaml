@@ -8,3 +8,10 @@ pipeline:
 stream:
   fps: 5            # MJPEG debug view only; half the pipeline rate saves CPU
   jpeg_quality: 70  # 0-100; 70 keeps a 320x240 frame around 10-15 KB and still readable
+
+detectors:
+  presence:
+    enabled: true
+    model: models/face_detection_yunet_2023mar.onnx   # OpenCV YuNet; python -m models.download
+    min_confidence: 0.6   # recall first; the 3 s debounce in events.py filters short false hits
+    nms_threshold: 0.3    # merge overlapping boxes (IoU > 0.3) into one face
