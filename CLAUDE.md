@@ -192,12 +192,13 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 - Protocol: `python -m analytics.protocol <name>` → report: `python -m analytics.report <session_id>`
 - Pipeline sweep: `python -m analytics.studies.pipeline.sweep --lighting <daylight|lamp|dim> --distance <cm>`
 - Auto-calibrate a new camera/machine: `python -m tracker.profile calibrate`
+- Head-pose screen range (tracker must be running, you in view): `python -m tracker.detectors.headpose calibrate` → `detectors.headpose.screen` in config.yaml; restart the tracker afterwards
 
 ## Events (contract for the dashboard and Phase 3)
 | source | event | value | meaning |
 |---|---|---|---|
 | camera | `present` / `absent` | – | face in frame ≥ 3 s / gone ≥ 10 s (done) |
-| camera | `look_away` | duration s | head pose outside the calibrated screen range ≥ 5 s |
+| camera | `look_away` | duration s | smoothed head pose outside the calibrated screen range ≥ 5 s; written when confirmed (ts = when I turned away), duration filled in once I'm back ≥ 1 s or the face is gone; off until calibrated |
 | camera | `blink` | duration ms | one blink |
 | camera | `drowsy` | PERCLOS | PERCLOS above threshold over 60 s, or a closure > 1 s |
 | session | `session_start` / `session_end` | – / duration s | `tracker.sessions start` / `stop` (done) |
