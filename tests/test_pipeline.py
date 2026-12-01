@@ -126,7 +126,7 @@ class FakeDetector:
     def __init__(self):
         self.seen = []
 
-    def process(self, frame, ts):
+    def process(self, frame, ts, ctx=None):
         self.seen.append((frame.shape, ts))
         return {"confidence": float(frame.mean()), "ms": 0.1}
 

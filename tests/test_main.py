@@ -127,7 +127,7 @@ class FakeCamera:
 class AlwaysFace:
     name = "presence"
 
-    def process(self, frame, ts):
+    def process(self, frame, ts, ctx=None):
         return {"present": True, "confidence": 0.9, "faces": 1, "box": (1, 1, 5, 5), "ms": 0.1}
 
 

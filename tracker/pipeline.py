@@ -65,9 +65,16 @@ def load_detectors(detectors_cfg: dict, size: tuple) -> list:
         if name == "presence":
             from tracker.detectors.presence import PresenceDetector  # import only if enabled
             detectors.append(PresenceDetector(size=size, **opts))
+        elif name == "headpose":
+            from tracker.detectors.headpose import HeadPoseDetector
+            detectors.append(HeadPoseDetector(**opts))
         else:
             raise ValueError(f"unknown detector in config.yaml: {name}")
-    return detectors
+    # Run order matters: headpose reads presence's points from ctx.
+    order = {"presence": 0, "headpose": 1}
+    if any(d.name == "headpose" for d in detectors) and not any(d.name == "presence" for d in detectors):
+        raise ValueError("headpose needs presence enabled (it uses YuNet's 5 points)")
+    return sorted(detectors, key=lambda d: order.get(d.name, 99))
 
 
 class Pipeline:
@@ -125,7 +132,9 @@ class Pipeline:
             self.gray = cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY)
 
         # Detectors see the clean frame; drawing happens later, on the stream's own copy.
-        results = {d.name: d.process(self.small, ts) for d in self.detectors}
+        results = {}
+        for d in self.detectors:   # each sees the results of the ones before it (ctx)
+            results[d.name] = d.process(self.small, ts, results)
 
         with self._lock:  # ~0.05 ms: one 230 KB copy
             np.copyto(self.display, self.small)
