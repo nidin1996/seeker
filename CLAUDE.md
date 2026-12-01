@@ -192,7 +192,7 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 - Protocol: `python -m analytics.protocol <name>` → report: `python -m analytics.report <session_id>`
 - Pipeline sweep: `python -m analytics.studies.pipeline.sweep --lighting <daylight|lamp|dim> --distance <cm>`
 - Auto-calibrate a new camera/machine: `python -m tracker.profile calibrate`
-- Head-pose screen range (tracker must be running, you in view): `python -m tracker.detectors.headpose calibrate` → `detectors.headpose.screen` in config.yaml; restart the tracker afterwards. **Recalibrate whenever the webcam or chair position changes:** the range is relative to the camera, and this webcam sits off-centre (range yaw −21…+7°).
+- Head-pose screen range (tracker must be running, you in view): `python -m tracker.detectors.headpose calibrate` → `detectors.headpose.screen` (baseline) and/or `screen_full` (full) in config.yaml, **one range per method** (they have different zero points: looking at the screen, baseline pitch ≈ +12°, full ≈ −4°). With `method: both` one calibration fills both from the same head movements. Restart the tracker afterwards. **Recalibrate whenever the webcam or chair position changes:** the range is relative to the camera, and this webcam sits off-centre (range yaw −21…+7°).
 
 ## Events (contract for the dashboard and Phase 3)
 | source | event | value | meaning |
