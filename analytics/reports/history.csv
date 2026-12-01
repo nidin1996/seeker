@@ -1,0 +1,2 @@
+date,git_commit,profile,config_hash,session_id,protocol,detector,precision,recall,f1,offset_median_s,latency_median_s,latency_p95_s,false_alarms_per_h,fps_mean,cpu_mean,rss_max_mb,temp_max_c
+2026-12-01 15:00,2958774,-,5d9059ff,3,presence,presence,0.75,0.75,0.75,4.92,8.08,14.23,15.25,10.0,44.3,113.0,47.2
