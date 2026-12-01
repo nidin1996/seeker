@@ -15,6 +15,7 @@ import time
 
 import psutil
 
+from analytics import signals as signals_mod
 from tracker.capture import Camera, cpu_temp_c
 from tracker.events import presence_debouncer
 from tracker.pipeline import Pipeline, apply_opencv_threads, load_config, load_detectors
@@ -39,6 +40,7 @@ class Tracker:
         self.wall, self.mono, self.log = wall, mono, log
         self.debouncer = presence_debouncer(self.cfg.get("events", {}).get("presence"))
         self.camera = self.pipeline = None
+        self.signals = None              # analytics.signals.SignalLogger when enabled
         self.frames = 0
         self.events_written = 0
         self.last_event = None
@@ -58,14 +60,25 @@ class Tracker:
             apply_opencv_threads(pcfg.get("opencv_threads"))
             self._detectors = load_detectors(self.cfg.get("detectors"), size)
         self.camera = self.camera_factory().start()
+        # Raw per-frame numbers + health (numbers only). handle_result runs first, so the
+        # logger sees the session id it just refreshed.
+        self.signals = signals_mod.from_config(self.cfg, self.store.path,
+                                               session_id=lambda: self._session_id,
+                                               camera_stats=self.camera.stats)
+        on_result = [self.handle_result]
+        if self.signals:
+            on_result.append(self.signals.log_result)
+            self.signals.start()
         self.pipeline = Pipeline(self.camera, *size, detectors=self._detectors,
-                                 on_result=[self.handle_result])
+                                 on_result=on_result)
         self.pipeline.start(pcfg.get("fps", 10))
         return self
 
     def stop(self) -> None:
         if self.pipeline is not None:
             self.pipeline.stop()
+        if self.signals is not None:
+            self.signals.stop()          # writes the last buffered rows
         if self.camera is not None:
             self.camera.stop()
 
@@ -126,6 +139,7 @@ class Tracker:
                    "state": self.last_event or "unknown"}
         out["dropped"] = self.camera.stats()["dropped"] if self.camera else 0
         out["session"] = self._session_id
+        out["signal_rows"] = self.signals.rows_written if self.signals else None
         return out
 
 
@@ -147,7 +161,8 @@ def stats_loop(get_tracker, stop: threading.Event, interval: float = 10.0) -> No
               f"dropped {s['dropped'] - last_dropped:3d}  RSS {rss:6.1f} MB  "
               f"CPU {proc.cpu_percent(None):5.1f}%  "
               f"temp {temp if temp is not None else float('nan'):4.1f} C  "
-              f"state {s['state']}  events {s['events']}  session {s['session'] or '-'}{warn}",
+              f"state {s['state']}  events {s['events']}  session {s['session'] or '-'}  "
+              f"signal rows {s['signal_rows'] if s['signal_rows'] is not None else 'off'}{warn}",
               flush=True)
         last_frames, last_dropped, last_t = s["frames"], s["dropped"], now
 
