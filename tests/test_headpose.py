@@ -210,3 +210,104 @@ def test_calibration_refuses_when_the_head_hardly_moved():
     # enough movement in one direction is fine (e.g. a wide but short screen)
     wide = {"a": [(-12, 0)] * 10, "b": [(12, 0)] * 10, "c": [(12, 1)] * 10, "d": [(-12, 1)] * 10}
     assert screen_range(wide)["yaw"] == [-17.0, 17.0]
+
+
+# --- full method: LBF + solvePnP (2a) ---------------------------------------------------------
+import cv2  # noqa: E402
+
+from tracker.detectors.headpose import FACE_3D, LBF_INDEX, camera_matrix, pose_from_landmarks  # noqa: E402
+
+
+def project(yaw=0.0, pitch=0.0, roll=0.0, w=640, h=480, dist=2000.0, shift=(0.0, 0.0)):
+    """Image points of FACE_3D for a head pose given in OUR convention (yaw > 0 = nose right)."""
+    a, b, c = math.radians(-yaw), math.radians(pitch), math.radians(roll)   # solvePnP frame: yaw mirrored
+    ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
+    rx = np.array([[1, 0, 0], [0, math.cos(b), -math.sin(b)], [0, math.sin(b), math.cos(b)]])
+    rz = np.array([[math.cos(c), -math.sin(c), 0], [math.sin(c), math.cos(c), 0], [0, 0, 1]])
+    rvec, _ = cv2.Rodrigues(rz @ ry @ rx)
+    tvec = np.array([[shift[0]], [shift[1]], [dist]], dtype=float)
+    pts, _ = cv2.projectPoints(FACE_3D, rvec, tvec, camera_matrix(w, h), None)
+    return pts.reshape(-1, 2)
+
+
+@pytest.mark.parametrize("yaw, pitch, roll", [(30, 0, 0), (-45, 0, 0), (0, 20, 0), (0, -25, 0), (0, 0, 15),
+                                              (20, 15, 0), (40, -20, 8), (-30, 10, -5)])
+def test_solvepnp_recovers_known_poses_including_combined(yaw, pitch, roll):
+    (y, p, r), _ = pose_from_landmarks(project(yaw, pitch, roll), 640, 480)
+    assert (y, p, r) == (pytest.approx(yaw, abs=0.1), pytest.approx(pitch, abs=0.1), pytest.approx(roll, abs=0.1))
+
+
+def test_full_and_baseline_agree_on_signs():
+    # nose to the image right = positive yaw in both methods
+    (y, _, _), _ = pose_from_landmarks(project(yaw=30), 640, 480)
+    nose, eyes_mid = project(yaw=30)[0], (project(yaw=30)[2] + project(yaw=30)[3]) / 2
+    assert y > 0 and nose[0] > eyes_mid[0]
+
+
+def test_distance_and_position_do_not_change_the_angles():
+    near, _ = pose_from_landmarks(project(25, -10, 5, dist=1500), 640, 480)
+    far, _ = pose_from_landmarks(project(25, -10, 5, dist=3000, shift=(300, -100)), 640, 480)
+    assert near == pytest.approx(far, abs=0.5)        # off-centre faces see a little perspective
+
+
+def test_previous_pose_as_starting_point_gives_same_answer():
+    pts = project(15, 5, 3)
+    first, guess = pose_from_landmarks(pts, 640, 480)
+    again, _ = pose_from_landmarks(pts, 640, 480, guess)
+    assert again == pytest.approx(first, abs=0.01)
+
+
+class FakeLBF:
+    """Stands in for cv2.face FacemarkLBF: returns 68 points with the 6 used ones set."""
+    def __init__(self, yaw=20.0, ok=True):
+        self.calls, self.yaw, self.ok = [], yaw, ok
+
+    def fit(self, gray, boxes):
+        self.calls.append((gray.shape, boxes.tolist()))
+        pts = np.zeros((68, 2), np.float32)
+        pts[LBF_INDEX] = project(self.yaw)
+        return self.ok, [pts.reshape(1, 68, 2)]
+
+
+def presence_ctx(full=None, yaw=0.0):
+    return {"presence": {"present": True, "points": face(yaw=yaw), "box": (100, 60, 80, 95)},
+            "_frame": full if full is not None else np.zeros((480, 640, 3), np.uint8)}
+
+
+SMALL = np.zeros((240, 320, 3), np.uint8)
+
+
+def test_full_method_runs_lbf_on_the_640x480_frame_every_n_face_frames():
+    fake = FakeLBF(yaw=20)
+    det = HeadPoseDetector(method="full", landmarks_every_n=2, facemark=fake)
+    outs = [det.process(SMALL, i / 10, presence_ctx()) for i in range(6)]
+    assert len(fake.calls) == 3                                    # frames 0, 2, 4
+    assert fake.calls[0] == ((480, 640), [[200, 120, 160, 190]])   # box scaled x2 to 640x480
+    assert all(o["ok"] and o["method"] == "full" for o in outs)
+    assert outs[0]["yaw_raw"] == pytest.approx(20, abs=0.1)
+    assert outs[1]["yaw"] == outs[0]["yaw"]                        # reused between LBF frames
+
+
+def test_full_method_without_face_or_failed_fit():
+    fake = FakeLBF()
+    det = HeadPoseDetector(method="full", facemark=fake)
+    assert det.process(SMALL, 0.0, {"presence": {"present": False}})["ok"] is False
+    assert fake.calls == []                                        # no face: no LBF call
+    det_fail = HeadPoseDetector(method="full", facemark=FakeLBF(ok=False))
+    assert det_fail.process(SMALL, 0.0, presence_ctx())["ok"] is False
+
+
+def test_both_method_returns_both_sets_and_events_follow_events_from():
+    det = HeadPoseDetector(method="both", events_from="full", facemark=FakeLBF(yaw=35))
+    out = det.process(SMALL, 0.0, presence_ctx(yaw=10))
+    assert out["method"] == "full" and out["yaw_raw"] == pytest.approx(35, abs=0.1)
+    assert out["yaw_raw_full"] == pytest.approx(35, abs=0.1)
+    assert out["yaw_raw_baseline"] == pytest.approx(10, abs=0.01)
+    assert out["landmarks_ms"] >= 0
+
+
+def test_bad_method_and_missing_lbf_model():
+    with pytest.raises(ValueError, match="method"):
+        HeadPoseDetector(method="magic")
+    with pytest.raises(FileNotFoundError, match="get_models.sh"):
+        HeadPoseDetector(method="full", lbf_model="/nonexistent/lbf.yaml")

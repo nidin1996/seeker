@@ -22,12 +22,66 @@ Signs (image coordinates): yaw > 0 = nose towards image right, pitch > 0 = nose 
 (looking down), roll > 0 = clockwise in the image.
 
 Raw and One-Euro-smoothed angles are both returned (raw for analysis, smoothed for events).
+
+FULL method (method: full): Facemark LBF finds 68 landmarks inside the YuNet box (on the
+640x480 grayscale frame, every `landmarks_every_n` frames), then cv2.solvePnP turns a
+generic 3D face model until its 6 points (nose tip, chin, outer eye corners, mouth
+corners) line up with the landmarks. That is real 3D, so turning and nodding together is
+handled correctly. method: both computes and logs both (for comparisons); events then use
+`events_from`.
 """
 
 import math
 import time
+from pathlib import Path
+
+import cv2
+import numpy as np
 
 from tracker.filters import OneEuroFilter
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LBF = "models/lbfmodel.yaml"
+
+# Generic 3D face (the classic head-pose model), in a right-handed frame aligned with the
+# camera when facing it: x = image right, y = image down, z = away from the camera. Nose
+# tip at the origin; units are roughly 0.3 mm (scale only affects distance, not angles).
+FACE_3D = np.array([(0.0, 0.0, 0.0),          # nose tip            LBF 30
+                    (0.0, 330.0, 65.0),       # chin                LBF 8
+                    (-225.0, -170.0, 135.0),  # outer eye corner, image left   LBF 36
+                    (225.0, -170.0, 135.0),   # outer eye corner, image right  LBF 45
+                    (-150.0, 150.0, 125.0),   # mouth corner, image left       LBF 48
+                    (150.0, 150.0, 125.0)])   # mouth corner, image right      LBF 54
+LBF_INDEX = [30, 8, 36, 45, 48, 54]
+
+
+def camera_matrix(width: int, height: int) -> np.ndarray:
+    """Approximate intrinsics: focal length = image width, centre = image middle. A wrong
+    focal length only scales the angles a little; the screen calibration absorbs it."""
+    return np.array([[width, 0, width / 2], [0, width, height / 2], [0, 0, 1]], float)
+
+
+def pose_from_landmarks(points6, width: int, height: int, guess=None):
+    """(yaw, pitch, roll) in degrees + (rvec, tvec) from the 6 image points, or None.
+
+    solvePnP finds the rotation + translation of FACE_3D that best reprojects onto the
+    points. `guess` (last rvec, tvec) makes it faster and steadier between frames.
+    Signs match the baseline: yaw > 0 = nose towards image right, pitch > 0 = looking down,
+    roll > 0 = clockwise."""
+    img = np.asarray(points6, dtype=np.float64).reshape(-1, 1, 2)
+    k = camera_matrix(width, height)
+    if guess is not None:
+        ok, rvec, tvec = cv2.solvePnP(FACE_3D, img, k, None, guess[0].copy(), guess[1].copy(),
+                                      useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+    else:
+        ok, rvec, tvec = cv2.solvePnP(FACE_3D, img, k, None, flags=cv2.SOLVEPNP_ITERATIVE)
+    if not ok or tvec[2, 0] <= 0:          # behind the camera: a wrong solution
+        return None
+    r, _ = cv2.Rodrigues(rvec)
+    yaw = -math.degrees(math.asin(max(-1.0, min(1.0, -r[2, 0]))))   # mirrored to match baseline
+    pitch = math.degrees(math.atan2(r[2, 1], r[2, 2]))
+    roll = math.degrees(math.atan2(r[1, 0], r[0, 0]))
+    return (yaw, pitch, roll), (rvec, tvec)
 
 
 def angles_from_points(points, k_yaw: float = 0.5, k_pitch: float = 0.45,
@@ -57,26 +111,101 @@ def angles_from_points(points, k_yaw: float = 0.5, k_pitch: float = 0.45,
 
 class HeadPoseDetector:
     name = "headpose"
+    METHODS = ("baseline", "full", "both")
 
     def __init__(self, k_yaw: float = 0.5, k_pitch: float = 0.45, p0: float = 0.5,
                  min_cutoff: float = 1.0, beta: float = 0.05, d_cutoff: float = 1.0, size=None,
-                 screen: dict | None = None, **_ignored):
+                 screen: dict | None = None, method: str = "baseline", landmarks_every_n: int = 2,
+                 lbf_model: str = DEFAULT_LBF, events_from: str = "baseline", facemark=None, **_ignored):
+        if method not in self.METHODS:
+            raise ValueError(f"headpose method must be one of {self.METHODS}")
         self.k_yaw, self.k_pitch, self.p0 = k_yaw, k_pitch, p0
         self.screen = screen          # calibrated range, only used to mark "away" for /stream
-        self._filters = {a: OneEuroFilter(min_cutoff, beta, d_cutoff) for a in ("yaw", "pitch", "roll")}
+        self.method = method
+        self.events_from = method if method != "both" else events_from
+        self.every_n = max(1, int(landmarks_every_n))
+        new_filters = lambda: {a: OneEuroFilter(min_cutoff, beta, d_cutoff) for a in ("yaw", "pitch", "roll")}
+        self._filters = {"baseline": new_filters(), "full": new_filters()}
+        self._fm = None
+        if method in ("full", "both"):
+            self._fm = facemark or self._load_lbf(lbf_model)   # loaded once (~84 MB)
+        self._gray = None             # reused grayscale buffer for LBF
+        self._face_frames = 0
+        self._last_full = None        # (raw angles, smoothed angles) from the last LBF frame
+        self._guess = None            # last solvePnP pose, the next frame's starting point
+
+    @staticmethod
+    def _load_lbf(model: str):
+        path = Path(model)
+        path = path if path.is_absolute() else PROJECT_ROOT / path
+        if not path.exists():
+            raise FileNotFoundError(f"{path} is missing. Download it with: bash scripts/get_models.sh")
+        fm = cv2.face.createFacemarkLBF()
+        fm.loadModel(str(path))
+        return fm
+
+    def _smooth(self, method: str, raw, ts: float) -> dict:
+        f = self._filters[method]
+        out = {}
+        for name, value in zip(("yaw", "pitch", "roll"), raw):
+            out[f"{name}_raw"] = value
+            out[name] = f[name](value, ts)
+        return out
+
+    def _full(self, small, presence: dict, ctx: dict, ts: float) -> dict | None:
+        """LBF + solvePnP every `every_n` face frames; in between, the last result is reused."""
+        self._face_frames += 1
+        if self._last_full is not None and (self._face_frames - 1) % self.every_n:
+            return self._last_full
+        full = ctx.get("_frame") if ctx.get("_frame") is not None else small
+        h, w = full.shape[:2]
+        if self._gray is None or self._gray.shape != (h, w):
+            self._gray = np.empty((h, w), np.uint8)
+        cv2.cvtColor(full, cv2.COLOR_BGR2GRAY, dst=self._gray)
+        s = w / small.shape[1]                         # YuNet box is in 320x240 coordinates
+        x, y, bw, bh = presence["box"]
+        ok, lms = self._fm.fit(self._gray, np.array([[x * s, y * s, bw * s, bh * s]], dtype=np.int32))
+        if not ok or not len(lms):
+            return None
+        pts = np.asarray(lms[0]).reshape(-1, 2)[LBF_INDEX]
+        res = pose_from_landmarks(pts, w, h, self._guess)
+        if res is None:
+            self._guess = None
+            return None
+        angles, self._guess = res
+        self._last_full = self._smooth("full", angles, ts)
+        return self._last_full
 
     def process(self, frame, ts: float, ctx: dict | None = None) -> dict:
         t0 = time.perf_counter()
-        presence = (ctx or {}).get("presence") or {}
+        ctx = ctx or {}
+        presence = ctx.get("presence") or {}
         points = presence.get("points") if presence.get("present") else None
-        angles = angles_from_points(points, self.k_yaw, self.k_pitch, self.p0) if points else None
-        if angles is None:
+        if points is None:
+            self._last_full = None                     # face gone: don't reuse old landmarks
             return {"ok": False, "ms": (time.perf_counter() - t0) * 1000}
-        out = {"ok": True}
-        for name, raw in zip(("yaw", "pitch", "roll"), angles):
-            out[f"{name}_raw"] = raw
-            out[name] = self._filters[name](raw, ts)
+        results = {}
+        if self.method in ("baseline", "both"):
+            angles = angles_from_points(points, self.k_yaw, self.k_pitch, self.p0)
+            if angles is not None:
+                results["baseline"] = self._smooth("baseline", angles, ts)
+        if self.method in ("full", "both") and presence.get("box"):
+            t1 = time.perf_counter()
+            full = self._full(frame, presence, ctx, ts)
+            if full is not None:
+                results["full"] = full
+            landmarks_ms = (time.perf_counter() - t1) * 1000
+        else:
+            landmarks_ms = 0.0
+        main = results.get(self.events_from)
+        if main is None:
+            return {"ok": False, "ms": (time.perf_counter() - t0) * 1000}
+        out = {"ok": True, **main, "method": self.events_from}
+        if self.method == "both":                      # both sets, for comparison runs
+            for m, r in results.items():
+                out.update({f"{k}_{m}": v for k, v in r.items()})
         out["away"] = outside_screen(out["yaw"], out["pitch"], self.screen) if self.screen else None
+        out["landmarks_ms"] = landmarks_ms
         out["ms"] = (time.perf_counter() - t0) * 1000
         return out
 
