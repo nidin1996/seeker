@@ -231,3 +231,13 @@ def test_session_data_is_private_to_the_pi(tmp_path):
     for path in ("/sessions", f"/sessions/{s1}/events", "/stream"):
         assert call(app, path, client_host="192.168.1.42")[0] == 403, path
     assert call(app, "/sessions", client_host="::1")[0] == 200   # IPv6 localhost is fine
+
+
+def test_overlay_draws_head_direction_and_angles():
+    img = np.zeros((240, 320, 3), np.uint8)
+    points = [(140, 100), (180, 100), (160, 120), (145, 140), (175, 140)]
+    draw_overlay(img, {"presence": {"present": True, "confidence": 0.9, "box": (130, 80, 60, 80),
+                                    "points": points},
+                       "headpose": {"ok": True, "yaw": 30.0, "pitch": 0.0, "roll": 0.0}})
+    assert img[120, 175].max() > 0          # direction line to the right of the nose (yaw > 0)
+    assert img[225:, :200].max() > 0        # angle text at the bottom

@@ -12,6 +12,7 @@ Nothing is written to disk.
 """
 
 import asyncio
+import math
 import signal
 import threading
 from contextlib import asynccontextmanager
@@ -66,7 +67,7 @@ def install_shutdown_hook(event: threading.Event) -> None:
             pass  # not in the main thread (e.g. tests): nothing to hook
 
 
-GREEN, GREY = (0, 200, 0), (160, 160, 160)
+GREEN, GREY, ORANGE = (0, 200, 0), (160, 160, 160), (0, 160, 255)
 
 
 def draw_overlay(img: np.ndarray, results: dict) -> None:
@@ -82,6 +83,15 @@ def draw_overlay(img: np.ndarray, results: dict) -> None:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.4, GREEN, 1, cv2.LINE_AA)
     else:
         cv2.putText(img, "no face", (6, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, GREY, 1, cv2.LINE_AA)
+    h = results.get("headpose")
+    if h and h.get("ok") and p.get("points"):
+        nx, ny = p["points"][2]
+        length = 60  # px for a 90° turn
+        end = (int(nx + length * math.sin(math.radians(h["yaw"]))),
+               int(ny + length * math.sin(math.radians(h["pitch"]))))
+        cv2.line(img, (int(nx), int(ny)), end, ORANGE, 2, cv2.LINE_AA)
+        cv2.putText(img, f"yaw {h['yaw']:+.0f}  pitch {h['pitch']:+.0f}  roll {h['roll']:+.0f}",
+                    (6, img.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.4, ORANGE, 1, cv2.LINE_AA)
 
 
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:
