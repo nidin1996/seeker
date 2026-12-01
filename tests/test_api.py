@@ -241,3 +241,18 @@ def test_overlay_draws_head_direction_and_angles():
                        "headpose": {"ok": True, "yaw": 30.0, "pitch": 0.0, "roll": 0.0}})
     assert img[120, 175].max() > 0          # direction line to the right of the nose (yaw > 0)
     assert img[225:, :200].max() > 0        # angle text at the bottom
+
+
+def test_overlay_draws_eye_points_scaled_and_ear_text():
+    img = np.zeros((240, 320, 3), np.uint8)
+    eye_pts = [(300, 200)] * 6 + [(340, 200)] * 6          # full-frame (640 wide) pixels
+    eyes = {"ok": True, "ear_right": 0.3, "ear_left": 0.29, "baseline": None,
+            "baseline_progress": 0.4, "points": eye_pts, "frame_w": 640}
+    draw_overlay(img, {"presence": {"present": True, "confidence": 0.9, "box": (130, 80, 60, 80)},
+                       "eyes": eyes})
+    assert img[100, 150].max() > 0 and img[100, 170].max() > 0   # points at half scale
+    assert img[205:222, :200].max() > 0                           # EAR line above the angles
+    off = np.zeros_like(img)
+    draw_overlay(off, {"presence": {"present": True, "confidence": 0.9, "box": None},
+                       "eyes": {"ok": False}})
+    assert off[205:222].max() == 0                               # failed fit: nothing drawn

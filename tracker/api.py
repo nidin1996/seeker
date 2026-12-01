@@ -68,6 +68,7 @@ def install_shutdown_hook(event: threading.Event) -> None:
 
 
 GREEN, GREY, ORANGE, RED = (0, 200, 0), (160, 160, 160), (0, 160, 255), (40, 40, 230)
+CYAN = (230, 220, 0)
 
 
 def draw_overlay(img: np.ndarray, results: dict) -> None:
@@ -95,6 +96,15 @@ def draw_overlay(img: np.ndarray, results: dict) -> None:
         text = f"yaw {h['yaw']:+.0f}  pitch {h['pitch']:+.0f}  roll {h['roll']:+.0f}"
         cv2.putText(img, text + ("  OFF SCREEN" if away else ""), (6, img.shape[0] - 8),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
+    e = results.get("eyes")
+    if p["present"] and e and e.get("ok"):
+        s = img.shape[1] / e["frame_w"]          # eye points are in full-frame pixels
+        for x, y in e["points"]:
+            cv2.circle(img, (int(x * s), int(y * s)), 1, CYAN, -1, cv2.LINE_AA)
+        base = (f"base {e['baseline']:.2f}" if e.get("baseline") is not None
+                else f"calibrating {100 * e.get('baseline_progress', 0):.0f}%")
+        cv2.putText(img, f"EAR R {e['ear_right']:.2f}  L {e['ear_left']:.2f}  {base}",
+                    (6, img.shape[0] - 24), cv2.FONT_HERSHEY_SIMPLEX, 0.4, CYAN, 1, cv2.LINE_AA)
 
 
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:
