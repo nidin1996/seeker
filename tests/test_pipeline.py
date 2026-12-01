@@ -186,3 +186,21 @@ def test_on_result_callbacks_get_each_result_and_errors_dont_stop_the_pipeline(c
         assert pipe.step() is not None
     assert [r["seq"] for r in got] == [1, 2, 3]   # later callbacks still run
     assert "consumer bug" in capsys.readouterr().err
+
+
+def test_full_frame_reaches_detectors_but_is_not_published():
+    seen = {}
+
+    class Peek:
+        name = "peek"
+
+        def process(self, frame, ts, ctx=None):
+            seen["full"] = ctx.get("_frame").shape
+            return {"ok": True}
+
+    cam = FakeCamera()
+    pipe = Pipeline(cam, W, H, src_shape=SRC, detectors=[Peek()])
+    cam.advance()
+    r = pipe.step()
+    assert seen["full"] == SRC                       # detectors see the full-resolution frame
+    assert "_frame" not in r["results"] and "_frame" not in pipe.copy_small(np.empty((H, W, 3), np.uint8))[1]

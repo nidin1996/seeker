@@ -132,9 +132,13 @@ class Pipeline:
             self.gray = cv2.cvtColor(self.small, cv2.COLOR_BGR2GRAY)
 
         # Detectors see the clean frame; drawing happens later, on the stream's own copy.
-        results = {}
-        for d in self.detectors:   # each sees the results of the ones before it (ctx)
+        # ctx: results of the detectors that ran before, plus the full-resolution frame
+        # under "_frame" (headpose's landmarks need more pixels than 320x240). "_frame" is
+        # removed before publishing, so it never reaches the stream or the logger.
+        results = {"_frame": frame}
+        for d in self.detectors:
             results[d.name] = d.process(self.small, ts, results)
+        results.pop("_frame", None)
 
         with self._lock:  # ~0.05 ms: one 230 KB copy
             np.copyto(self.display, self.small)
