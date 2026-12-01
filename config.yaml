@@ -21,6 +21,14 @@ detectors:
     model: models/face_detection_yunet_2023mar.onnx   # OpenCV YuNet; python -m models.download
     min_confidence: 0.6   # recall first; the 3 s debounce in events.py filters short false hits
     nms_threshold: 0.3    # merge overlapping boxes (IoU > 0.3) into one face
+  headpose:
+    enabled: true         # baseline: angles from YuNet's 5 points (needs presence), no extra model
+    k_yaw: 0.5            # nose depth / eye distance (average face); only scales the angles
+    k_pitch: 0.45         # nose depth / eye-to-mouth height
+    p0: 0.5               # nose position between eye and mouth line when looking straight
+    min_cutoff: 1.0       # One-Euro: cut-off (Hz) when still. Lower = smoother, more lag
+    beta: 0.05            # One-Euro: how fast smoothing relaxes when the head moves
+    d_cutoff: 1.0         # One-Euro: cut-off (Hz) for the speed estimate
 
 events:
   presence:
