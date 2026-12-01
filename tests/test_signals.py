@@ -255,3 +255,38 @@ def test_both_method_logs_each_methods_angles(tmp_path):
     names = {x["name"] for x in rows(log) if x["detector"] == "headpose"}
     assert {"yaw", "yaw_full", "yaw_raw_full", "yaw_baseline", "roll_raw_baseline"} <= names
     assert len(names) == 18
+
+
+def eye_result(ts, ok=True, baseline_new=False):
+    eyes = {"ok": ok, "ms": 11.0}
+    if ok:
+        eyes.update(ear_right=0.31, ear_left=0.29, ear=0.30, baseline=0.30 if baseline_new else None,
+                    baseline_new=baseline_new, points=[[0, 0]] * 12)
+    return {"ts": ts, "seq": 1, "ms": 12.0, "path": "eye", "results": {"eyes": eyes}}
+
+
+def test_eye_path_logs_ear_per_eye_and_baseline_once(tmp_path):
+    log, clock, _ = make(tmp_path)
+    log.log_result(eye_result(100.0))
+    log.log_result(eye_result(100.07, baseline_new=True))
+    log.log_result(eye_result(100.13, ok=False))               # failed fit: no rows
+    log.log_result({"ts": 100.2, "seq": 2, "ms": 1.0, "path": "eye", "results": {}})  # no face
+    log.flush()
+    got = [(x["detector"], x["name"], x["value"]) for x in rows(log)]
+    assert got == [("eyes", "ear_right", 0.31), ("eyes", "ear_left", 0.29),
+                   ("eyes", "ear_right", 0.31), ("eyes", "ear_left", 0.29),
+                   ("eyes", "ear_baseline", 0.30)]              # points are never stored
+    assert log.eye_frames == 4 and log.frames == 0              # eye frames don't count as face fps
+
+
+def test_health_has_fps_eye_when_the_eye_path_runs(tmp_path):
+    log, clock, _ = make(tmp_path)
+    for i in range(150):                             # 15 fps eye path ...
+        log.log_result(eye_result(100.0 + i / 15))
+    for i in range(100):                             # ... next to the 10 fps face path
+        log.log_result(result(100.0 + i / 10))
+    clock.t = 110.0
+    h = log.write_health()
+    assert h["fps_eye"] == pytest.approx(15.0) and h["fps_face"] == pytest.approx(10.0)
+    clock.t = 120.0
+    assert log.write_health()["fps_eye"] == 0        # eyes on, but no frames this interval

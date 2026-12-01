@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS health (
     ts          REAL NOT NULL,
     session_id  INTEGER,
     fps_face    REAL,                 -- frames processed per second (face path)
-    fps_eye     REAL,                 -- NULL until the eye path exists
+    fps_eye     REAL,                 -- eye path frames per second; NULL if eyes are off
     dropped     INTEGER,              -- camera frames overwritten unread since last row
     rss_mb      REAL,
     cpu_pct     REAL,                 -- % of one core, since last row
@@ -88,7 +88,18 @@ def _headpose(r: dict) -> list[tuple[str, float | None]]:
     return rows
 
 
-EXTRACTORS = {"presence": _presence, "headpose": _headpose}
+def _eyes(r: dict) -> list[tuple[str, float | None]]:
+    """EAR per eye on every eye-path frame (blink.py / tune.py replay these), and the
+    open-eye baseline once, on the frame it is set."""
+    if not r.get("ok"):
+        return []
+    rows = [("ear_right", float(r["ear_right"])), ("ear_left", float(r["ear_left"]))]
+    if r.get("baseline_new"):
+        rows.append(("ear_baseline", float(r["baseline"])))
+    return rows
+
+
+EXTRACTORS = {"presence": _presence, "headpose": _headpose, "eyes": _eyes}
 
 
 def _temp_c() -> float | None:
@@ -115,11 +126,12 @@ class SignalLogger:
         self._buf: deque = deque(maxlen=max_buffer)  # full deque drops the oldest row
         self._lock = threading.Lock()
         self.frames = 0                 # processed frames seen (for fps_face)
+        self.eye_frames = 0             # eye-path frames seen (for fps_eye)
         self.rows_written = 0
         self.rows_dropped = 0           # dropped because the buffer was full
         self._proc = psutil.Process()
         self._proc.cpu_percent(None)
-        self._last_health = (self.mono(), 0, self._dropped_now())
+        self._last_health = (self.mono(), 0, 0, self._dropped_now())
         self._stop = threading.Event()
         self._thread = None
 
@@ -152,7 +164,10 @@ class SignalLogger:
             if extract:
                 rows += [(wall_ts, sid, det, name, val, latency) for name, val in extract(r)]
         with self._lock:
-            self.frames += 1
+            if result.get("path") == "eye":     # EyePath result (tracker/pipeline.py)
+                self.eye_frames += 1
+            else:
+                self.frames += 1
             overflow = len(self._buf) + len(rows) - self._buf.maxlen
             if overflow > 0:
                 self.rows_dropped += overflow
@@ -182,20 +197,21 @@ class SignalLogger:
 
     def write_health(self) -> dict:
         now = self.mono()
-        last_t, last_frames, last_dropped = self._last_health
+        last_t, last_frames, last_eye, last_dropped = self._last_health
         with self._lock:
-            frames = self.frames
+            frames, eye_frames = self.frames, self.eye_frames
         dropped = self._dropped_now()
         dt = max(now - last_t, 1e-6)
         row = {"ts": self.wall(), "session_id": self.session_id(),
-               "fps_face": round((frames - last_frames) / dt, 2), "fps_eye": None,
+               "fps_face": round((frames - last_frames) / dt, 2),
+               "fps_eye": round((eye_frames - last_eye) / dt, 2) if eye_frames else None,
                "dropped": dropped - last_dropped,
                "rss_mb": round(self._proc.memory_info().rss / 1e6, 1),
                "cpu_pct": round(self._proc.cpu_percent(None), 1), "temp_c": _temp_c()}
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO health VALUES (:ts, :session_id, :fps_face, :fps_eye, "
                        ":dropped, :rss_mb, :cpu_pct, :temp_c)", row)
-        self._last_health = (now, frames, dropped)
+        self._last_health = (now, frames, eye_frames, dropped)
         return row
 
     def purge(self) -> int:
