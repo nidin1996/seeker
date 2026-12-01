@@ -13,11 +13,11 @@ cd ~/seeker && source .seeker/bin/activate
 | [`camera_warmup.py`](camera_warmup.py) | How long until the camera gives a usable frame? | ✅ done |
 | [`signals.py`](signals.py) | Raw per-frame numbers + health every 10 s (see [signals results](#signalspy-per-frame-raw-values-and-health)) | ✅ done |
 | `tracker.pipeline --compare-detectors` | What do the detectors cost in fps, CPU and memory? (see [OpenCV results](#opencv-detector-cost-and-threads)) | ✅ done |
-| `labels.py` | Ground truth from hotkeys during real sessions | planned |
-| `protocol.py` | Scripted test runs that write their own ground truth | planned |
-| `metrics.py` | Precision / recall / F1, latency, false alarms per hour | planned |
+| [`labels.py`](labels.py) | Ground truth from hotkeys during real sessions (optional) | ✅ done |
+| [`protocol.py`](protocol.py) | Scripted test runs (`protocols/*.yaml`) that write their own ground truth | ✅ done |
+| [`metrics.py`](metrics.py) | Precision / recall / F1, latency, false alarms per hour, cost (see [presence score](#presence-score-metricspy--reportpy)) | ✅ done |
 | `tune.py` | Replay logged signals with other thresholds | planned |
-| `report.py` | HTML report + `metrics.json`, appends to `reports/history.csv` | planned |
+| [`report.py`](report.py) | HTML report with SVG timeline, appends to `reports/history.csv` | ✅ done |
 
 The planned tools are described in the **Analytics** section of [`../CLAUDE.md`](../CLAUDE.md).
 
@@ -189,3 +189,49 @@ It runs the real `Tracker` (camera, presence at 10 fps, events) without the API,
 - **Disk is the real cost:** 66 bytes per row is mostly the repeated `detector`/`name` text and the `ts` index. Each new detector adds its values per frame on top. The 14-day retention keeps the total bounded.
 - **The tracker logs even when nobody is at the desk,** at 2 rows per frame. If it runs all day (Part D: run on boot), that's the 1.6 GB case.
 - **Benchmark bug, found and fixed:** the first version scaled "per hour" by the 600 s measurement only, while rows were also written during the 60 s warm-up, so it reported about 10% too much (79,212 rows/h and 5.3 MB/h). It now uses the whole run time.
+
+---
+
+## Presence score: metrics.py + report.py
+
+```bash
+python -m tracker.main                       # terminal 1
+python -m analytics.protocol presence        # terminal 2, ~4 min, writes the true timeline
+python -m analytics.metrics <session_id>     # table in the terminal
+python -m analytics.report [<session_id>]    # HTML in analytics/reports/ + a row in history.csv
+```
+
+### How it's scored
+- **Expected events** come from the protocol's labels, after applying the event rules:
+  - a new state must last at least `present` 3 s / `absent` 10 s (from `config.yaml`);
+  - so the 6 s lean-out expects no `absent`, and the return from it expects no `present`.
+- **Matching:**
+  - a detected event matches if it lies within **[expected − 3 s, expected + grace + 3 s]**, where grace is 3 s in `presence.yaml`, covering the walk to or from the desk;
+  - pairs keep their time order: the most matches, then the smallest total offset;
+  - an unmatched detection is a **false alarm**, an unmatched expectation a **miss**.
+- **Offset** = detected − expected: how late the detector's start time is, mostly your reaction.
+- **Latency** = offset + the rule's wait: when the event actually exists.
+- **Not scored:** the session-start snapshot.
+
+### Latest result: presence, first run
+2026-12-01, session 3, Raspberry Pi 4, YuNet, `opencv_threads: 1`, 10 fps, desk lighting:
+
+| | TP | FP | FN | precision | recall | F1 | offset median | latency median / p95 | false alarms / h |
+|---|---|---|---|---|---|---|---|---|---|
+| all | 3 | 1 | 1 | 0.75 | 0.75 | **0.75** | 4.9 s | 8.1 s / 14.2 s | 15.3 |
+| `present` | 2 | 0 | 0 | 1.00 | 1.00 | 1.00 | 5.0 s | 8.0 s / 8.1 s | 0 |
+| `absent` | 1 | 1 | 1 | 0.50 | 0.50 | 0.50 | 4.9 s | 14.9 s | 15.3 |
+
+Cost: 10.0 fps (min 9.9), CPU 44.3% of one core, RSS 113 MB flat, max 47.2 °C.
+
+### What we learned
+- **All 4 real changes were detected, and nothing happened that didn't:**
+  - looking down at the lap: the face was still seen in 100% of frames;
+  - the 6 s lean-out: the face never left the frame, so this step didn't actually test the 10 s rule.
+- **The single error is one late `absent`, counted twice:** as a miss *and* as a false alarm (normal for event scoring).
+  - **What happened:** after "Leave again", the face disappeared at +4.3 s, came back for 1.2 s at +5.0 s (turning or standing up), and only left for good at +6.2 s.
+  - **Correct debouncing, just outside the window:** both changes lasted longer than the 0.5 s flicker tolerance, so the debouncer correctly timed `absent` from +6.2 s. That's 0.2 s outside the 6 s window.
+- **Offsets of about 5 s are human reaction** (hearing the beep, standing up, walking out of view), not the detector.
+  - **Absent latency is long by design:** the 10 s rule makes `absent` latency about 15 s.
+- **One run is a small sample (4 expected events),** so a single late event moves F1 from 1.0 to 0.75. The Definition of done (presence F1 ≥ 0.95) needs more runs.
+- **Options for later:** `tune.py` can replay these signals with other tolerances. A protocol that announces each change in advance would also shrink the offsets.
