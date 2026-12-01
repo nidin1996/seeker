@@ -72,7 +72,7 @@ Baseline: about 5.8 GB available at idle, 2 GB swap unused; base imports about 9
 | detector | method | signals logged | events | status |
 |---|---|---|---|---|
 | `presence.py` | YuNet (`cv2.FaceDetectorYN`): box, confidence, 5 points | confidence, face height px | `present`, `absent` | done |
-| `headpose.py` | **baseline (built, 20 µs/frame):** geometry of YuNet's 5 points → yaw, roll, rough pitch (exact per axis; yaw off by up to ~8° when also nodding). **full:** Facemark LBF 68 points + `cv2.solvePnP` → yaw, pitch, roll. Smoothed with a One-Euro filter. Study decides which is used. | yaw, pitch, roll, method | `look_away` | |
+| `headpose.py` | **baseline (done; look_away F1 1.0, yaw jitter 1.73° after One-Euro tuning, 20 µs/frame):** geometry of YuNet's 5 points → yaw, roll, rough pitch (exact per axis; yaw off by up to ~8° when also nodding). **full:** Facemark LBF 68 points + `cv2.solvePnP` → yaw, pitch, roll. Smoothed with a One-Euro filter. Study decides which is used. | yaw, pitch, roll, method | `look_away` | |
 | `eyes.py` | eye regions from the latest landmarks; eye aspect ratio (EAR) per eye at `eye_fps`; per-person open-eye baseline (auto-calibrated in the first minutes of each session) | EAR left/right, EAR baseline | – | |
 | `blink.py` | a blink = EAR drops below `baseline × k` and recovers within 100–500 ms | blink duration ms | `blink` | |
 | `drowsy.py` | PERCLOS (% of time eyes ≥ 80% closed over 60 s) + long closures (> 500 ms) | PERCLOS, closure ms | `drowsy` | |
@@ -192,7 +192,7 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 - Protocol: `python -m analytics.protocol <name>` → report: `python -m analytics.report <session_id>`
 - Pipeline sweep: `python -m analytics.studies.pipeline.sweep --lighting <daylight|lamp|dim> --distance <cm>`
 - Auto-calibrate a new camera/machine: `python -m tracker.profile calibrate`
-- Head-pose screen range (tracker must be running, you in view): `python -m tracker.detectors.headpose calibrate` → `detectors.headpose.screen` in config.yaml; restart the tracker afterwards
+- Head-pose screen range (tracker must be running, you in view): `python -m tracker.detectors.headpose calibrate` → `detectors.headpose.screen` in config.yaml; restart the tracker afterwards. **Recalibrate whenever the webcam or chair position changes:** the range is relative to the camera, and this webcam sits off-centre (range yaw −21…+7°).
 
 ## Events (contract for the dashboard and Phase 3)
 | source | event | value | meaning |
