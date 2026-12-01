@@ -1,0 +1,103 @@
+"""Tests for analytics/tune.py: synthetic EAR with known blinks, no camera."""
+
+from pathlib import Path
+
+import pytest
+
+from analytics.metrics import SessionData
+from analytics.tune import replay_blinks, tune_blink
+
+BASE = {"enabled": True, "k": 0.8, "release_margin": 0.05, "min_ms": 100, "max_ms": 500,
+        "ref_window_s": 3.0, "ref_min_s": 1.0, "min_cutoff": 3.0, "beta": 0.5, "d_cutoff": 1.0,
+        "max_gap_s": 0.3}
+
+
+def session(depths=(0.12, 0.12, 0.18, 0.18)):
+    """Warm-up 0-15 s, beeps at 20/24/28/32 s, a 4-frame dip 0.4 s after each beep.
+    Open EAR 0.22; depth 0.18 = 0.82 x open: only caught with k above 0.8."""
+    beeps = [20.0, 24.0, 28.0, 32.0]
+    ear = []
+    for i in range(int(36 * 15)):
+        t = i / 15
+        v = 0.22
+        for b, d in zip(beeps, depths):
+            if b + 0.4 <= t < b + 0.4 + 4 / 15:
+                v = d
+        ear.append((t, v))
+    return SessionData(session={"id": 3, "started": 0.0, "ended": 36.0, "topic": "protocol: blink"},
+                       run={"grace_s": 0.8, "protocol": "blink", "status": "completed"},
+                       labels=[("present", 0.0, 15.0), ("present", 15.0, 36.0)],
+                       detected=[], snapshot=[], signal=[], health=[], event_values={},
+                       instants=[("blink", b) for b in beeps], ear=ear)
+
+
+def test_replay_finds_the_deep_blinks_with_their_times():
+    det, vals = replay_blinks(session().ear, {k: v for k, v in BASE.items() if k != "enabled"})
+    assert len(det) >= 2
+    assert all(abs(t - (b + 0.4)) < 0.2 for (t, _), b in zip(det, (20.0, 24.0)))
+    assert all(100 <= v <= 500 for v in vals.values())
+
+
+def test_tune_ranks_a_k_that_also_catches_shallow_blinks_first():
+    rows = tune_blink(session(), BASE)
+    assert [r["name"] for r in rows[:2]] == ["live (logged events)", "current config"]
+    assert rows[1]["recall"] < 1.0                       # k 0.8 misses the 0.77 x open dips
+    best = rows[2]
+    assert best["name"] == "grid" and best["f1"] == 1.0 and best["params"]["k"] > 0.8
+    assert best["rate_error_per_min"] == 0.0
+    grid = [r for r in rows if r["name"] == "grid"]
+    assert len(grid) == 27
+    assert [r["f1"] or 0 for r in grid] == sorted((r["f1"] or 0 for r in grid), reverse=True)
+
+
+def test_live_row_scores_the_logged_events():
+    import dataclasses
+    d = dataclasses.replace(session(), detected=[(20.45, "blink")], event_values={(20.45, "blink"): 250.0})
+    live = tune_blink(d, BASE)[0]
+    assert (live["tp"], live["fn"]) == (1, 3)
+
+
+def test_cli_suggests_but_never_writes_config(tmp_path, monkeypatch, capsys):
+    """Runs main() on a temporary database; config.yaml must be byte-identical afterwards."""
+    import analytics.tune as tune
+    import tracker.pipeline as pipeline
+    from analytics.protocol import add_label, connect
+    from analytics.signals import SignalLogger
+    from contextlib import closing
+    from tracker.store import Store
+
+    store = Store(tmp_path / "t.db")
+    sid = store.start_session("protocol: blink", ts=0.0)["id"]
+    with closing(connect(store.path)) as db, db:
+        db.execute("INSERT INTO protocol_runs (protocol, session_id, started, status, grace_s) "
+                   "VALUES ('blink', ?, 0, 'completed', 0.8)", (sid,))
+    d = session()
+    add_label(store.path, "present", 0.0, 15.0, sid, "protocol")
+    add_label(store.path, "present", 15.0, 36.0, sid, "protocol")
+    for _, b in d.instants:
+        add_label(store.path, "blink", b, None, sid, "protocol")
+    log = SignalLogger(store.path, session_id=lambda: sid, wall=lambda: 0.0, mono=lambda: 0.0)
+    for t, e in d.ear:
+        log.log_result({"ts": t, "seq": 1, "ms": 1, "path": "eye",
+                        "results": {"eyes": {"ok": True, "ear_right": e, "ear_left": e, "ear": e}}})
+    log.flush()
+
+    cfg_path = Path(__file__).resolve().parents[1] / "config.yaml"
+    before = cfg_path.read_bytes()
+    real = pipeline.load_config()
+    monkeypatch.setattr(pipeline, "load_config", lambda: {**real, "store": {"path": str(store.path)},
+                                                          "detectors": {"blink": BASE}})
+    assert tune.main(["blink"]) == 0
+    out = capsys.readouterr().out
+    assert "current config" in out and "Suggestion (config.yaml is NOT changed)" in out and "detectors.blink: k: 0.825" in out
+    assert cfg_path.read_bytes() == before
+
+
+def test_cli_without_a_blink_run(tmp_path, monkeypatch, capsys):
+    import analytics.tune as tune
+    import tracker.pipeline as pipeline
+    from tracker.store import Store
+    Store(tmp_path / "e.db")
+    monkeypatch.setattr(pipeline, "load_config", lambda: {"store": {"path": str(tmp_path / "e.db")}})
+    assert tune.main(["blink"]) == 1
+    assert "python -m analytics.protocol blink" in capsys.readouterr().err
