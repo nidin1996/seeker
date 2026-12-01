@@ -1,0 +1,163 @@
+"""Seeker tracker: camera -> pipeline -> presence -> events -> SQLite store, plus the API.
+
+One process owns the camera. `python -m tracker.main` starts the API server, and the
+API's start-up runs a `Tracker`; `uvicorn tracker.api:app` starts exactly the same
+thing. So /stream and the stored events always come from the same camera.
+
+Run:
+  python -m tracker.main            # tracker + API on api.host:api.port from config.yaml
+  python -m tracker.main --stats    # also print fps / RSS / CPU / temperature every 10 s
+"""
+
+import argparse
+import threading
+import time
+
+import psutil
+
+from tracker.capture import Camera, cpu_temp_c
+from tracker.events import presence_debouncer
+from tracker.pipeline import Pipeline, apply_opencv_threads, load_config, load_detectors
+from tracker.store import Store
+
+RSS_WARN_MB = 512  # CLAUDE.md: tracker target RSS
+
+
+class Tracker:
+    """Wires the parts together. Frame timestamps come from the monotonic clock (it never
+    jumps, so a clock correction can't fake a 10 s absence); stored events get wall-clock
+    time, converted only at the moment they're written."""
+
+    SESSION_REFRESH_S = 2.0  # how often to re-read the open session (CLI may change it)
+
+    def __init__(self, cfg: dict | None = None, camera_factory=Camera, detectors=None,
+                 store: Store | None = None, wall=time.time, mono=time.monotonic, log=print):
+        self.cfg = cfg if cfg is not None else load_config()
+        self.camera_factory = camera_factory
+        self._detectors = detectors      # None = load from config in start()
+        self.store = store
+        self.wall, self.mono, self.log = wall, mono, log
+        self.debouncer = presence_debouncer(self.cfg.get("events", {}).get("presence"))
+        self.camera = self.pipeline = None
+        self.frames = 0
+        self.events_written = 0
+        self.last_event = None
+        self._session_id = None
+        self._session_checked = float("-inf")
+        self._lock = threading.Lock()
+
+    # --- lifecycle -----------------------------------------------------------
+    def start(self) -> "Tracker":
+        pcfg = self.cfg.get("pipeline", {})
+        size = (pcfg.get("width", 320), pcfg.get("height", 240))
+        if self.store is None:
+            self.store = Store(self.cfg.get("store", {}).get("path", "data/seeker.db"))
+        if self._detectors is None:
+            # Models load BEFORE the camera opens: a missing model fails start-up
+            # without leaving the camera running.
+            apply_opencv_threads(pcfg.get("opencv_threads"))
+            self._detectors = load_detectors(self.cfg.get("detectors"), size)
+        self.camera = self.camera_factory().start()
+        self.pipeline = Pipeline(self.camera, *size, detectors=self._detectors,
+                                 on_result=[self.handle_result])
+        self.pipeline.start(pcfg.get("fps", 10))
+        return self
+
+    def stop(self) -> None:
+        if self.pipeline is not None:
+            self.pipeline.stop()
+        if self.camera is not None:
+            self.camera.stop()
+
+    # --- per frame (pipeline thread) -------------------------------------------
+    def to_wall(self, mono_ts: float) -> float:
+        return self.wall() - (self.mono() - mono_ts)
+
+    def session_id(self) -> int | None:
+        """Open session id, re-read from the store at most every 2 s."""
+        now = self.mono()
+        if now - self._session_checked >= self.SESSION_REFRESH_S:
+            s = self.store.open_session()
+            self._session_id = s["id"] if s else None
+            self._session_checked = now
+        return self._session_id
+
+    def handle_result(self, result: dict) -> None:
+        with self._lock:
+            self.frames += 1
+        presence = result["results"].get("presence")
+        if presence is None:
+            return
+        ev = self.debouncer.update(result["ts"], presence["present"])
+        if ev is None:
+            return
+        wall_ts = self.to_wall(ev.ts)
+        sid = self.session_id()
+        self.store.add_event(wall_ts, ev.source, ev.event, ev.value, ev.confidence, sid)
+        with self._lock:
+            self.events_written += 1
+            self.last_event = ev.event
+        where = f"session {sid}" if sid else "no session"
+        self.log(f"{time.strftime('%H:%M:%S', time.localtime(wall_ts))}  {ev.event:<8}"
+                 f" conf {ev.confidence:.2f}  ({where})")
+
+    def stats(self) -> dict:
+        with self._lock:
+            out = {"frames": self.frames, "events": self.events_written,
+                   "state": self.last_event or "unknown"}
+        out["dropped"] = self.camera.stats()["dropped"] if self.camera else 0
+        out["session"] = self._session_id
+        return out
+
+
+def stats_loop(get_tracker, stop: threading.Event, interval: float = 10.0) -> None:
+    """--stats: print fps, RSS, CPU and temperature every `interval` seconds."""
+    proc = psutil.Process()
+    proc.cpu_percent(None)
+    last_frames, last_dropped, last_t = 0, 0, time.monotonic()
+    while not stop.wait(interval):
+        tracker = get_tracker()
+        if tracker is None:
+            continue
+        s = tracker.stats()
+        now = time.monotonic()
+        rss = proc.memory_info().rss / 1e6
+        temp = cpu_temp_c()
+        warn = f"  WARNING: RSS above {RSS_WARN_MB} MB" if rss > RSS_WARN_MB else ""
+        print(f"[stats] fps {(s['frames'] - last_frames) / (now - last_t):4.1f}  "
+              f"dropped {s['dropped'] - last_dropped:3d}  RSS {rss:6.1f} MB  "
+              f"CPU {proc.cpu_percent(None):5.1f}%  "
+              f"temp {temp if temp is not None else float('nan'):4.1f} C  "
+              f"state {s['state']}  events {s['events']}  session {s['session'] or '-'}{warn}",
+              flush=True)
+        last_frames, last_dropped, last_t = s["frames"], s["dropped"], now
+
+
+def main(argv: list[str] | None = None) -> None:
+    import uvicorn
+
+    from tracker.api import app  # its start-up runs the Tracker
+
+    cfg = load_config().get("api", {})
+    parser = argparse.ArgumentParser(description="Seeker tracker + API (frames stay in RAM).")
+    parser.add_argument("--stats", action="store_true", help="print fps/RSS/CPU/temp every 10 s")
+    parser.add_argument("--host", default=cfg.get("host", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=cfg.get("port", 8000))
+    args = parser.parse_args(argv)
+
+    stop = threading.Event()
+    if args.stats:
+        threading.Thread(target=stats_loop, args=(lambda: getattr(app.state, "tracker", None), stop),
+                         name="stats", daemon=True).start()
+    try:
+        uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="info")).run()
+    except KeyboardInterrupt:
+        # uvicorn has already shut down cleanly; it re-raises Ctrl+C so the process
+        # exits as "interrupted". No traceback needed for a normal stop.
+        pass
+    finally:
+        stop.set()
+
+
+if __name__ == "__main__":
+    main()
