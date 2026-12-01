@@ -106,3 +106,16 @@ def test_history_header_is_migrated_once(tmp_path):
     assert rows[0]["date"] == "x" and rows[0]["jitter_yaw_deg"] == ""     # old row kept, new column empty
     write_report(d, score_presence(d), tmp_path)
     assert open(old).read().count("date,git_commit") == 1
+
+
+def test_comparison_section_for_replayed_scores():
+    from analytics.report import _comparison_section
+    base = {"replayed": True, "method": "baseline", "screen": {"yaw": [-20, 10], "pitch": [0, 20]},
+            "overall": {"f1": 1.0, "precision": 1.0, "recall": 1.0, "latency_median_s": 7.0},
+            "duration_error_median_s": 1.0, "jitter_deg": {"yaw": 1.7, "pitch": 0.9, "roll": 0.6,
+                                                           "yaw_raw": 2.5, "pitch_raw": 1.3, "roll_raw": 0.8}}
+    full = {**base, "method": "full", "lbf_ms_median": 11.4, "lbf_ms_per_face_frame": 5.8}
+    html_ = _comparison_section([base, full])
+    assert "baseline vs full" in html_ and html_.count("<tr>") == 3
+    assert "11.4 ms per call" in html_
+    assert _comparison_section([{"detector": "presence"}]) == ""

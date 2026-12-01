@@ -107,10 +107,12 @@ def timeline_svg(data: SessionData, scores, width: int = 1000, screen: dict | No
         n = len(angles.get("yaw", []))
         out += _lines(angles.get("yaw", []), x, y_of, "ang-yaw", n, peak)
         out += _lines(angles.get("pitch", []), x, y_of, "ang-pitch", n, peak)
+        if angles.get("yaw_full") and angles.get("yaw_baseline"):     # method 'both': full's yaw dashed
+            out += _lines(angles["yaw_full"], x, y_of, "ang-yaw-full", len(angles["yaw_full"]), peak)
         for v in (-90, 0, 90):
             out.append(f'<text x="{left - 8}" y="{y_of(v) + 3:.0f}" class="tick" text-anchor="end">{v:+d}</text>')
     # expected events: matched / missed; detected: matched / false alarms / snapshot
-    for s in scores:
+    for s in [s for s in scores if not s.get("replayed")]:   # replayed comparisons: table only
         for m in s["matched"]:
             out.append(_marker(x(m["expected"]), y_exp, "ok", f"expected {m['event']} {_hms(m['expected'])}: "
                                f"detected {m['offset_s']:+.1f} s"))
@@ -171,6 +173,7 @@ th:first-child, td:first-child { text-align:left; } th { color:var(--muted); fon
 .lab-still { fill:var(--still); } .lab-other { fill:var(--other); }
 .sig-bg { fill:var(--card); } .sig { fill:none; stroke:var(--sig); stroke-width:1.2; }
 .ang-yaw { fill:none; stroke:var(--yaw); stroke-width:1.2; } .ang-pitch { fill:none; stroke:var(--pitch); stroke-width:1.2; }
+.ang-yaw-full { fill:none; stroke:var(--yaw); stroke-width:1.2; stroke-dasharray:4 3; }
 .scr-yaw { fill:var(--yaw); opacity:.12; } .scr-pitch { fill:var(--pitch); opacity:.12; }
 .grid { stroke:var(--line); stroke-dasharray:2 3; }
 .mk-ok { fill:var(--ok); } .mk-bad { fill:var(--bad); } .mk-snap { fill:none; stroke:var(--muted); stroke-width:2; }
@@ -216,6 +219,28 @@ def _detector_section(s: dict) -> str:
     return part
 
 
+def _comparison_section(scores: list[dict]) -> str:
+    cmp = [s for s in scores if s.get("replayed")]
+    if not cmp:
+        return ""
+    rows = ""
+    for s in cmp:
+        o, j = s["overall"], s["jitter_deg"]
+        lbf = (f"{_f(s.get('lbf_ms_median'), 1, ' ms')} per call, {_f(s.get('lbf_ms_per_face_frame'), 1, ' ms')} per face frame"
+               if s["method"] == "full" else "–")
+        rows += (f"<tr><td>{s['method']}</td><td>{_f(o['f1'])}</td><td>{_f(o['precision'])}</td><td>{_f(o['recall'])}</td>"
+                 f"<td>{_f(o['latency_median_s'], 1, ' s')}</td><td>{_f(s['duration_error_median_s'], 1, ' s')}</td>"
+                 f"<td>{_f(j.get('yaw'))}° / {_f(j.get('pitch'))}° / {_f(j.get('roll'))}°</td>"
+                 f"<td>{_f(j.get('yaw_raw'))}° / {_f(j.get('pitch_raw'))}° / {_f(j.get('roll_raw'))}°</td>"
+                 f"<td>yaw {s['screen']['yaw']}, pitch {s['screen']['pitch']}</td><td>{lbf}</td></tr>")
+    return ("<h2>Head pose: baseline vs full (same recording)</h2><p class='legend'>Each method's own angles, "
+            "replayed through the look_away rule with its own calibrated screen range. Jitter = std while still "
+            "(yaw / pitch / roll). Memory: full +74 MB, CPU +6.7% of one core (models/README.md).</p>"
+            "<div class='wrap'><table><tr><th>method</th><th>F1</th><th>precision</th><th>recall</th>"
+            "<th>latency med</th><th>duration error med</th><th>jitter smoothed</th><th>jitter raw</th>"
+            f"<th>screen range</th><th>landmark time</th></tr>{rows}</table></div>")
+
+
 def render_html(data: SessionData, scores, screen: dict | None = None) -> str:
     scores = [scores] if isinstance(scores, dict) else scores
     sess, run = data.session, data.run
@@ -225,15 +250,17 @@ def render_html(data: SessionData, scores, screen: dict | None = None) -> str:
            f"{'protocol ' + html.escape(run['protocol']) + ' (' + run['status'] + ')' if run else 'no protocol'}"
            f" · {scores[0]['labelled_s'] / 60:.1f} min labelled · grace {scores[0]['grace_s']:g} s" if scores else "")
     cards = [(f"{s['detector']} F1", _f(s["overall"]["f1"])) for s in scores]
-    cards += [(f"{s['detector']} latency", _f(s["overall"]["latency_median_s"], 1, " s")) for s in scores]
+    cards += [(f"{s['detector']} latency", _f(s["overall"]["latency_median_s"], 1, " s"))
+              for s in scores if not s.get("replayed")]
     for s in scores:
         if "jitter_deg" in s:
-            cards.append(("jitter yaw (smoothed)", _f(s["jitter_deg"].get("yaw"), 1, "°")))
+            name = f"jitter yaw {s['method']}" if s.get("replayed") else "jitter yaw (smoothed)"
+            cards.append((name, _f(s["jitter_deg"].get("yaw"), 1, "°")))
     cards += [("fps", _f(c.get("fps_mean"), 1)), ("CPU", _f(c.get("cpu_mean"), 0, " %")),
               ("RSS max", _f(c.get("rss_max_mb"), 0, " MB"))]
     rules = "; ".join(f"{r['event']} ≥ {r['min_s']:g} s (±{r['tol_s']:g} s)" for s in scores for r in s["rules"])
     legend_ang = ('<i style="background:var(--yaw)"></i>yaw <i style="background:var(--pitch)"></i>pitch '
-                  '(shaded = calibrated screen range)') if (data.angles or {}).get("yaw") else ""
+                  '(shaded = calibrated screen range; dashed = full method\'s yaw)') if (data.angles or {}).get("yaw") else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
 <style>{CSS}</style></head><body><main>
@@ -245,7 +272,8 @@ def render_html(data: SessionData, scores, screen: dict | None = None) -> str:
 <i style="background:var(--away)"></i>look_away <i style="background:var(--still)"></i>still
 <i style="background:var(--ok)"></i>matched <i style="background:var(--bad)"></i>missed / false alarm
 <i style="border:2px solid var(--muted);border-radius:50%"></i>snapshot (not scored) {legend_ang} · hover for times</p>
-{"".join(_detector_section(s) for s in scores)}
+{"".join(_detector_section(s) for s in scores if not s.get("replayed"))}
+{_comparison_section(scores)}
 <h2>Cost</h2>
 <p>fps {_f(c.get('fps_mean'), 1)} (min {_f(c.get('fps_min'), 1)}) · CPU {_f(c.get('cpu_mean'), 1)} % of one core
 (p95 {_f(c.get('cpu_p95'), 1)}) · RSS {_f(c.get('rss_start_mb'), 1)} → max {_f(c.get('rss_max_mb'), 1)} MB
