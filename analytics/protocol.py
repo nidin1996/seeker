@@ -14,6 +14,10 @@ of the run share one session id. Ctrl+C saves what was done so far and marks the
 
 Labels are the true PHYSICAL state ("absent" for a 6 s lean-out), not the expected event:
 metrics.py applies the event rules (absent needs >= 10 s) when it scores the detector.
+
+Beep steps (e.g. the blink protocol): `beeps: 30, gap_s: [2, 5], beep_label: blink` beeps
+30 times at random 2-5 s gaps and writes an INSTANT label (ts_end NULL) at each beep.
+The gaps are drawn when the protocol is loaded, so the run's length is known up front.
 """
 
 import argparse
@@ -68,6 +72,8 @@ class Step:
     say: str
     label: str
     duration_s: float
+    beep_label: str | None = None                       # beep steps: instant label per beep
+    beep_offsets: list[float] = field(default_factory=list)   # s after the step's start
 
 
 @dataclass
@@ -95,7 +101,11 @@ def load_protocol(name_or_path: str) -> Protocol:
     if not isinstance(steps_raw, list) or not steps_raw:
         raise ProtocolError(f"{p.name}: 'steps' must be a non-empty list")
     steps = []
+    rng = np.random.default_rng(data.get("seed"))         # no seed: new random gaps each run
     for i, s in enumerate(steps_raw, 1):
+        if "beeps" in (s or {}):
+            steps.append(_beep_step(p.name, i, s, rng))
+            continue
         missing = {"say", "label", "duration_s"} - set(s or {})
         if missing:
             raise ProtocolError(f"{p.name} step {i}: missing {', '.join(sorted(missing))}")
@@ -111,6 +121,27 @@ def load_protocol(name_or_path: str) -> Protocol:
     return Protocol(name=data.get("name", p.stem), description=data.get("description", ""),
                     steps=steps, prepare_s=float(data.get("prepare_s", 10)),
                     grace_s=float(data.get("grace_s", 3)))
+
+
+def _beep_step(fname: str, i: int, s: dict, rng) -> Step:
+    """A step that beeps `beeps` times at random gaps of gap_s[0]..gap_s[1] seconds.
+    There is one gap before each beep and one after the last, so the last response has
+    time too; the step lasts the sum of the gaps."""
+    missing = {"say", "label", "beeps", "gap_s", "beep_label"} - set(s)
+    if missing:
+        raise ProtocolError(f"{fname} step {i}: missing {', '.join(sorted(missing))}")
+    for key in ("label", "beep_label"):
+        if s[key] not in ALLOWED_LABELS:
+            raise ProtocolError(f"{fname} step {i}: unknown {key} {s[key]!r}")
+    n, gap = s["beeps"], s["gap_s"]
+    if not isinstance(n, int) or n <= 0:
+        raise ProtocolError(f"{fname} step {i}: beeps must be a whole number > 0")
+    if (not isinstance(gap, list) or len(gap) != 2 or not all(isinstance(g, (int, float)) for g in gap)
+            or not 0 < gap[0] <= gap[1]):
+        raise ProtocolError(f"{fname} step {i}: gap_s must be [min, max] with 0 < min <= max")
+    gaps = rng.uniform(gap[0], gap[1], n + 1)
+    offsets = np.cumsum(gaps[:-1]).tolist()
+    return Step(str(s["say"]), s["label"], float(gaps.sum()), s["beep_label"], offsets)
 
 
 # --- labels table ---------------------------------------------------------------------
@@ -200,9 +231,15 @@ class Runner:
             starts = np.cumsum([0.0] + [s.duration_s for s in p.steps]) + mono0 + p.prepare_s
             for i, step in enumerate(p.steps):
                 step_start = starts[i]
-                self.beep()
-                self._say(f"[{i + 1}/{len(p.steps)}]  {step.say}   ({step.duration_s:g} s, "
+                if not step.beep_offsets:                # in a beep step every beep means "act now"
+                    self.beep()
+                self._say(f"[{i + 1}/{len(p.steps)}]  {step.say}   ({step.duration_s:.0f} s, "
                           f"label: {step.label})")
+                for k, off in enumerate(step.beep_offsets, 1):
+                    self._wait_until(starts[i] + off, f"      beep {k}/{len(step.beep_offsets)} in")
+                    self.beep()                          # the instant label is the beep's time
+                    labels.append((step.beep_label, to_wall(starts[i] + off), None))
+                    add_label(self.db, step.beep_label, labels[-1][1], None, sid, "protocol", run_id)
                 self._wait_until(starts[i + 1], "      ")
                 labels.append((step.label, to_wall(starts[i]), to_wall(starts[i + 1])))
                 add_label(self.db, step.label, labels[-1][1], labels[-1][2], sid, "protocol", run_id)

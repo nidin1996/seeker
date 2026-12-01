@@ -191,3 +191,54 @@ def test_look_away_yaml_loads():
     assert {s.label for s in p.steps} == {"present", "look_away", "still"}
     assert any(s.label == "still" and s.duration_s >= 20 for s in p.steps)
     assert any(s.label == "look_away" and s.duration_s < 5 for s in p.steps)     # must NOT fire
+
+
+# --- beep steps (blink protocol) ----------------------------------------------------------
+BEEP_YAML = """
+name: beeps
+seed: 7
+steps:
+  - {say: "warm up", label: present, duration_s: 4}
+  - {say: "blink at each beep", label: present, beeps: 5, gap_s: [2, 5], beep_label: blink}
+"""
+
+
+def test_beep_step_gaps_are_random_within_range_and_set_the_duration(tmp_path):
+    f = tmp_path / "beeps.yaml"
+    f.write_text(BEEP_YAML)
+    step = load_protocol(str(f)).steps[1]
+    gaps = [b - a for a, b in zip([0.0] + step.beep_offsets, step.beep_offsets + [step.duration_s])]
+    assert len(step.beep_offsets) == 5 and len(gaps) == 6           # a gap after the last beep too
+    assert all(2 <= g <= 5 for g in gaps) and len(set(round(g, 3) for g in gaps)) > 1
+    assert load_protocol(str(f)).steps[1].beep_offsets == step.beep_offsets   # seed: repeatable
+
+
+def test_beep_step_writes_an_instant_label_at_each_beep(tmp_path):
+    f = tmp_path / "beeps.yaml"
+    f.write_text(BEEP_YAML)
+    p = load_protocol(str(f))
+    r, store, out, beeps, clock = run(tmp_path, p)
+    result = r.run()
+    offs = p.steps[1].beep_offsets
+    start2 = p.prepare_s + 4                                        # beep step starts after warm-up
+    rows = db_rows(store, "SELECT label, ts_start, ts_end FROM labels ORDER BY ts_start, id")
+    instants = [x for x in rows if x["ts_end"] is None]
+    assert [x["label"] for x in instants] == ["blink"] * 5
+    assert [x["ts_start"] for x in instants] == pytest.approx([1_000_000 + start2 + o for o in offs])
+    # beeps: step 1 start, the 5 blink beeps (no extra beep when the beep step starts), "done"
+    assert beeps == pytest.approx([p.prepare_s] + [start2 + o for o in offs] + [start2 + p.steps[1].duration_s])
+    intervals = [x for x in rows if x["ts_end"] is not None]
+    assert [x["label"] for x in intervals] == ["present", "present"] and result["status"] == "completed"
+
+
+@pytest.mark.parametrize("step, message", [
+    ('{say: x, label: present, beeps: 0, gap_s: [2, 5], beep_label: blink}', "beeps"),
+    ('{say: x, label: present, beeps: 3, gap_s: [5, 2], beep_label: blink}', "gap_s"),
+    ('{say: x, label: present, beeps: 3, gap_s: [2, 5], beep_label: wink}', "beep_label"),
+    ('{say: x, label: present, beeps: 3, gap_s: [2, 5]}', "missing beep_label"),
+])
+def test_bad_beep_steps_give_clear_errors(tmp_path, step, message):
+    f = tmp_path / "bad.yaml"
+    f.write_text(f"name: bad\nsteps:\n  - {step}\n")
+    with pytest.raises(ProtocolError, match=message):
+        load_protocol(str(f))
