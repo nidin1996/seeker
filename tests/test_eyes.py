@@ -1,9 +1,9 @@
-"""Tests for tracker/detectors/eyes.py: synthetic points and a fake LBF, no images, no camera."""
+"""Tests for tracker/detectors/eyes.py: synthetic points and a fake Face Mesh net, no camera."""
 
 import numpy as np
 import pytest
 
-from tracker.detectors.eyes import EyesDetector, OpenEyeBaseline, eye_aspect_ratio
+from tracker.detectors.eyes import LEFT_EYE, RIGHT_EYE, EyesDetector, OpenEyeBaseline, eye_aspect_ratio
 
 FRAME = np.zeros((480, 640, 3), np.uint8)
 
@@ -63,54 +63,90 @@ def test_baseline_reset_starts_over():
     assert b.value is None and b.progress == 0.0
 
 
-class FakeLBF:
-    """Stands in for cv2.face FacemarkLBF: 68 points with both eyes set."""
-    def __init__(self, opening=9.0, ok=True):
-        self.calls, self.opening, self.ok = [], opening, ok
+class FakeMesh:
+    """Stands in for the cv2.dnn Face Mesh net: 468 points in 192x192 crop pixels with
+    both eyes set, plus the face-score logit. Records what it was given."""
+    def __init__(self, opening=9.0, face_logit=5.0):
+        self.inputs, self.opening, self.face_logit = [], opening, face_logit
 
-    def fit(self, gray, boxes):
-        self.calls.append((gray.shape, boxes.tolist()))
-        pts = np.zeros((68, 2), np.float32)
-        pts[36:42] = eye(260, 200, 30, self.opening)
-        pts[42:48] = eye(380, 200, 30, self.opening)
-        return self.ok, [pts.reshape(1, 68, 2)]
+    def getUnconnectedOutLayersNames(self):
+        return ("conv2d_21", "conv2d_31")
+
+    def setInput(self, blob):
+        self.inputs.append(blob.copy())
+
+    def forward(self, names):
+        pts = np.zeros((468, 3), np.float32)
+        pts[RIGHT_EYE, :2] = eye(66, 80, 30, self.opening)
+        pts[LEFT_EYE, :2] = eye(126, 80, 30, self.opening)
+        return [pts.reshape(1, 1404, 1, 1), np.array([[[[self.face_logit]]]], np.float32)]
 
 
-def test_detector_fits_lbf_in_face_box_on_full_frame():
-    fake = FakeLBF()
-    det = EyesDetector(baseline_s=1, facemark=fake)
-    out = det.process(FRAME, 0.0, {"face_box": (200, 120, 160, 190), "away": False})
-    assert fake.calls == [((480, 640), [[200, 120, 160, 190]])]
+BOX = (200, 120, 160, 128)          # face box in frame pixels: crop side 240 -> scale 0.8
+
+
+def test_detector_crops_face_into_model_input_and_maps_points_back():
+    frame = np.zeros((480, 640, 3), np.uint8)
+    frame[:, :, 2] = 255                                # pure red in BGR
+    fake = FakeMesh()
+    det = EyesDetector(baseline_s=1, net=fake)
+    out = det.process(frame, 0.0, {"face_box": BOX, "away": False})
+    blob = fake.inputs[0]
+    assert blob.shape == (1, 3, 192, 192) and blob.dtype == np.float32
+    assert blob[0, 0, 96, 96] == pytest.approx(1.0)     # channel 0 = R, scaled to 0..1
+    assert blob[0, 2, 96, 96] == 0.0
     assert out["ok"] and out["ear_left"] == pytest.approx(0.3) and out["ear_right"] == pytest.approx(0.3)
     assert out["ear"] == pytest.approx(0.3) and out["baseline"] is None
-    assert len(out["points"]) == 12 and out["frame_w"] == 640 and out["ms"] >= 0
+    assert out["face_score"] > 0.99 and out["frame_w"] == 640 and out["ms"] >= 0
+    # crop centre (96, 96) = box centre (280, 184); crop px -> frame px divides by 0.8
+    px, py = out["points"][0]                           # right eye outer corner, crop (51, 80)
+    assert px == pytest.approx(280 + (51 - 96) / 0.8) and py == pytest.approx(184 + (80 - 96) / 0.8)
+    assert len(out["points"]) == 12
 
 
-def test_detector_skips_without_face_box_and_on_failed_fit():
-    fake = FakeLBF()
-    det = EyesDetector(facemark=fake)
+def test_detector_reuses_its_buffers():
+    fake = FakeMesh()
+    det = EyesDetector(net=fake)
+    crop, blob = det._crop, det._blob
+    for i in range(3):
+        det.process(FRAME, i / 15, {"face_box": BOX})
+    assert det._crop is crop and det._blob is blob
+
+
+def test_detector_skips_without_face_box_and_when_model_sees_no_face():
+    fake = FakeMesh()
+    det = EyesDetector(net=fake)
     assert det.process(FRAME, 0.0, {})["ok"] is False
-    assert fake.calls == []
-    assert EyesDetector(facemark=FakeLBF(ok=False)).process(
-        FRAME, 0.0, {"face_box": (1, 1, 50, 50)})["ok"] is False
+    assert fake.inputs == []                            # no face box: model not run
+    assert EyesDetector(net=FakeMesh(face_logit=-3.0)).process(
+        FRAME, 0.0, {"face_box": BOX})["ok"] is False   # face score 0.05
 
 
 def test_detector_baseline_ready_once_then_reset():
-    det = EyesDetector(baseline_s=1, facemark=FakeLBF(opening=7.5))
-    outs = [det.process(FRAME, i / 15, {"face_box": (200, 120, 160, 190)}) for i in range(20)]
+    det = EyesDetector(baseline_s=1, net=FakeMesh(opening=7.5))
+    outs = [det.process(FRAME, i / 15, {"face_box": BOX}) for i in range(20)]
     assert sum(o["baseline_new"] for o in outs) == 1
     assert outs[-1]["baseline"] == pytest.approx(0.25)
     det.reset_baseline()
-    assert det.process(FRAME, 5.0, {"face_box": (200, 120, 160, 190)})["baseline"] is None
+    assert det.process(FRAME, 5.0, {"face_box": BOX})["baseline"] is None
 
 
 def test_off_screen_frames_do_not_feed_the_baseline():
-    det = EyesDetector(baseline_s=1, facemark=FakeLBF())
+    det = EyesDetector(baseline_s=1, net=FakeMesh())
     for i in range(30):
-        out = det.process(FRAME, i / 15, {"face_box": (200, 120, 160, 190), "away": True})
+        out = det.process(FRAME, i / 15, {"face_box": BOX, "away": True})
     assert out["ok"] and out["baseline"] is None and out["baseline_progress"] == 0.0
+
+
+def test_real_model_runs_if_downloaded():
+    """The real Face Mesh through cv2.dnn: right output, no crash on a blank frame."""
+    from tracker.detectors.eyes import DEFAULT_MESH, PROJECT_ROOT
+    if not (PROJECT_ROOT / DEFAULT_MESH).exists():
+        pytest.skip("models/face_landmark.tflite not downloaded")
+    out = EyesDetector().process(FRAME, 0.0, {"face_box": BOX})
+    assert out["ok"] is False or 0 <= out["ear"] < 2   # black frame: usually "no face"
 
 
 def test_missing_model_file_gives_a_clear_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="get_models"):
-        EyesDetector(lbf_model=str(tmp_path / "nope.yaml"))
+        EyesDetector(mesh_model=str(tmp_path / "nope.tflite"))

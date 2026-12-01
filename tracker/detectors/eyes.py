@@ -1,24 +1,29 @@
-"""Eyes: eye aspect ratio (EAR) per eye from Facemark LBF landmarks, on the fast eye path.
+"""Eyes: eye aspect ratio (EAR) per eye from Face Mesh landmarks, on the fast eye path.
 
 Runs in its own thread (tracker/pipeline.py `EyePath`) at `pipeline.eye_fps`, because
 blinks last only 100-400 ms. It doesn't detect faces itself: it takes the face path's
-latest YuNet box (at most `max_box_age_s` old) and fits LBF's 68 points inside it on the
-full-resolution grayscale frame (eyes are only ~30 px wide at 640x480, so no downscaling).
+latest YuNet box (at most `max_box_age_s` old), cuts a square crop 1.5x the box from the
+full-resolution frame, scales it to 192x192 and runs the Face Mesh model (468 points) on it.
 
-Why LBF on every eye frame, and not "last landmarks + a light eye-only refit":
-- LBF can't fit an eye on its own: it is a whole-face model, so it needs the face box.
-- Its cost is fixed per face (~11.4 ms on the Pi 4) -> ~17% of one core at 15 fps. The
-  alternative still needs LBF on the face path to find the eyes (~11% at 10 fps) plus a
-  home-made eyelid measure that glasses and lighting can break. ~5% CPU is not worth that.
-- Each fit starts fresh from the face box, so EAR has no lag from earlier frames.
-Known risk: LBF learned mostly open eyes, so closures may look shallower than they are.
+Why Face Mesh and not Facemark LBF (measured 2026-12-01, analytics/README.md, Eye path):
+- LBF can't see closed eyes. It starts from an average face learned on photos with mostly
+  open eyes, so it keeps drawing open eyelids: 5 s with eyes shut moved its EAR from 0.318
+  to 0.300 (AUC 0.55, a coin flip). 1280x720 instead of 640 px changed nothing: it is a
+  bias of the model, not a lack of pixels.
+- Face Mesh on the same frames: open 0.201, closed 0.146, AUC 0.95, less noise.
+- 24 ms per frame vs 13 ms, but 1.2 MB instead of ~90 MB of RAM.
+- The model file (Apache-2.0) is run by OpenCV's cv2.dnn (it reads .tflite). The
+  `mediapipe` Python package is NOT used: it crashes on the Pi 4.
+- Its eye-refined variant (face_landmark_with_attention) needs operators cv2.dnn lacks.
+- 640x480 is enough: the crop (~240 px at 60 cm) is scaled down to 192 px anyway.
 
 EAR (Soukupova & Cech 2016), 6 points per eye p0..p5 (p0, p3 = corners):
     EAR = (|p1 - p5| + |p2 - p4|) / (2 |p0 - p3|)
-Open eyes ~0.25-0.35, closed ~0.05-0.15. It is a ratio, so distance to the camera cancels.
+It is a ratio, so distance to the camera cancels. Absolute values depend on where a model
+puts its eye points (Face Mesh open ~0.20), which is why thresholds use the baseline.
 
-Naming is the PERSON's side (as in YuNet): LBF 36-41 = right eye (image left),
-42-47 = left eye (image right).
+Naming is the PERSON's side (as in YuNet): mesh 33/160/158/133/153/144 = right eye
+(image left), 362/385/387/263/373/380 = left eye (image right).
 
 Open-eye baseline: everyone's open EAR differs (eye shape, camera angle), so blink and
 drowsy thresholds are relative to `baseline`, the median EAR over the first `baseline_s`
@@ -27,6 +32,7 @@ time spent blinking. Samples taken while the head is off screen (looking at the 
 narrows the eyes) are skipped.
 """
 
+import math
 import statistics
 import time
 from pathlib import Path
@@ -35,9 +41,13 @@ import cv2
 import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_LBF = "models/lbfmodel.yaml"
-RIGHT_EYE = slice(36, 42)   # person's right eye, image left
-LEFT_EYE = slice(42, 48)
+DEFAULT_MESH = "models/face_landmark.tflite"
+MESH_SIZE = 192                                   # the model's input is 192x192 RGB, 0..1
+CROP_SCALE = 1.5                                  # crop side = 1.5 x the face box (checked live)
+RIGHT_EYE = [33, 160, 158, 133, 153, 144]         # person's right eye, image left
+LEFT_EYE = [362, 385, 387, 263, 373, 380]
+EYE_POINTS = RIGHT_EYE + LEFT_EYE                 # the 12 points for the /stream overlay
+MIN_FACE_SCORE = 0.5                              # the model's own "is this a face" output
 
 
 def eye_aspect_ratio(p) -> float | None:
@@ -95,25 +105,29 @@ class OpenEyeBaseline:
 class EyesDetector:
     name = "eyes"
 
-    def __init__(self, lbf_model: str = DEFAULT_LBF, baseline_s: float = 120.0,
-                 facemark=None, **_ignored):   # max_box_age_s is EyePath's (tracker/pipeline.py)
+    def __init__(self, mesh_model: str = DEFAULT_MESH, baseline_s: float = 120.0,
+                 net=None, **_ignored):
         self.baseline = OpenEyeBaseline(baseline_s)
-        self._fm = facemark or self._load_lbf(lbf_model)   # loaded once (~74 MB in the pipeline)
-        self._gray = None                                  # reused grayscale buffer
+        self._net = net or self._load_mesh(mesh_model)     # loaded once (1.2 MB)
+        self._outs = self._net.getUnconnectedOutLayersNames()
+        # Reused buffers: the crop (BGR, uint8) and the model input (1, 3, 192, 192) float.
+        self._crop = np.empty((MESH_SIZE, MESH_SIZE, 3), np.uint8)
+        self._blob = np.empty((1, 3, MESH_SIZE, MESH_SIZE), np.float32)
 
     @staticmethod
-    def _load_lbf(model: str):
+    def _load_mesh(model: str):
         path = Path(model)
         path = path if path.is_absolute() else PROJECT_ROOT / path
         if not path.exists():
             raise FileNotFoundError(f"{path} is missing. Download it with: bash scripts/get_models.sh")
-        fm = cv2.face.createFacemarkLBF()
-        fm.loadModel(str(path))
-        return fm
+        return cv2.dnn.readNetFromTFLite(str(path))
 
     def reset_baseline(self) -> None:
         """Start a new open-eye calibration (tracker start, new session)."""
         self.baseline.reset()
+
+    def _fail(self, t0: float) -> dict:
+        return {"ok": False, "ms": (time.perf_counter() - t0) * 1000}
 
     def process(self, frame, ts: float, ctx: dict | None = None) -> dict:
         """frame: full-resolution BGR. ctx["face_box"]: (x, y, w, h) in frame pixels from
@@ -122,28 +136,37 @@ class EyesDetector:
         ctx = ctx or {}
         box = ctx.get("face_box")
         if box is None or box[2] <= 0 or box[3] <= 0:
-            return {"ok": False, "ms": (time.perf_counter() - t0) * 1000}
-        h, w = frame.shape[:2]
-        if self._gray is None or self._gray.shape != (h, w):
-            self._gray = np.empty((h, w), np.uint8)
-        cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY, dst=self._gray)
-        ok, lms = self._fm.fit(self._gray, np.array([box], dtype=np.int32))
-        if not ok or not len(lms):
-            return {"ok": False, "ms": (time.perf_counter() - t0) * 1000}
-        pts = np.asarray(lms[0], dtype=np.float32).reshape(-1, 2)
+            return self._fail(t0)
+        x, y, w, h = box
+        # Square crop centred on the face, straight into the 192x192 buffer (one warp does
+        # crop + scale; parts outside the frame become black).
+        s = MESH_SIZE / (CROP_SCALE * max(w, h))
+        tx, ty = MESH_SIZE / 2 - (x + w / 2) * s, MESH_SIZE / 2 - (y + h / 2) * s
+        cv2.warpAffine(frame, np.float32([[s, 0, tx], [0, s, ty]]), (MESH_SIZE, MESH_SIZE),
+                       dst=self._crop, flags=cv2.INTER_LINEAR)
+        for c in range(3):                         # BGR -> RGB planes, 0..1
+            np.multiply(self._crop[:, :, 2 - c], 1 / 255, out=self._blob[0, c], casting="unsafe")
+        self._net.setInput(self._blob)
+        lms, flag = self._net.forward(self._outs)
+        score = 1 / (1 + math.exp(-float(np.asarray(flag).ravel()[0])))
+        if score < MIN_FACE_SCORE:
+            return self._fail(t0)
+        pts = np.asarray(lms, np.float32).reshape(-1, 3)[:, :2]
         right, left = eye_aspect_ratio(pts[RIGHT_EYE]), eye_aspect_ratio(pts[LEFT_EYE])
         if right is None or left is None:
-            return {"ok": False, "ms": (time.perf_counter() - t0) * 1000}
+            return self._fail(t0)
         ear = (right + left) / 2
         became_ready = self.baseline.add(ts, ear, use=ctx.get("away") is not True)
+        eye_pts = (pts[EYE_POINTS] - (tx, ty)) / s        # crop pixels -> frame pixels
         return {
             "ok": True,
             "ear_right": right, "ear_left": left, "ear": ear,
             "baseline": self.baseline.value,
             "baseline_new": became_ready,              # True on the one frame it is set
             "baseline_progress": self.baseline.progress,
+            "face_score": score,
             # 12 eye points (frame pixels) for the /stream overlay only; never stored
-            "points": pts[36:48].tolist(),
-            "frame_w": w,                              # so the overlay can scale the points
+            "points": eye_pts.tolist(),
+            "frame_w": frame.shape[1],                 # so the overlay can scale the points
             "ms": (time.perf_counter() - t0) * 1000,
         }
