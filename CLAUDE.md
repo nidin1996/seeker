@@ -72,7 +72,7 @@ Baseline: about 5.8 GB available at idle, 2 GB swap unused; base imports about 9
 | detector | method | signals logged | events | status |
 |---|---|---|---|---|
 | `presence.py` | YuNet (`cv2.FaceDetectorYN`): box, confidence, 5 points | confidence, face height px | `present`, `absent` | done |
-| `headpose.py` | **baseline:** geometry of YuNet's 5 points → yaw, roll, rough pitch. **full:** Facemark LBF 68 points + `cv2.solvePnP` → yaw, pitch, roll. Smoothed with a One-Euro filter. Study decides which is used. | yaw, pitch, roll, method | `look_away` | |
+| `headpose.py` | **baseline (built, 20 µs/frame):** geometry of YuNet's 5 points → yaw, roll, rough pitch (exact per axis; yaw off by up to ~8° when also nodding). **full:** Facemark LBF 68 points + `cv2.solvePnP` → yaw, pitch, roll. Smoothed with a One-Euro filter. Study decides which is used. | yaw, pitch, roll, method | `look_away` | |
 | `eyes.py` | eye regions from the latest landmarks; eye aspect ratio (EAR) per eye at `eye_fps`; per-person open-eye baseline (auto-calibrated in the first minutes of each session) | EAR left/right, EAR baseline | – | |
 | `blink.py` | a blink = EAR drops below `baseline × k` and recovers within 100–500 ms | blink duration ms | `blink` | |
 | `drowsy.py` | PERCLOS (% of time eyes ≥ 80% closed over 60 s) + long closures (> 500 ms) | PERCLOS, closure ms | `drowsy` | |
@@ -92,7 +92,7 @@ measured: {cpu_pct: 55, rss_mb: 310, face_px_at_60cm: 118, blink_recall: 0.93, d
 
 ## Evaluation (ground truth + metrics)
 Every detector and every pipeline profile is scored. Numbers only, never images.
-- **Signals** (`signals` table): per processed frame `ts, session_id, detector, value, latency_ms`; health every 10 s `fps_face, fps_eye, dropped, rss_mb, cpu_pct, temp_c`. Buffered in memory, batch-written every 5 s, deleted after 14 days.
+- **Signals** (`signals` table): per processed frame **with a face present** (no face = no rows) `ts, session_id, detector, name, value, latency_ms`; health every 10 s `fps_face, fps_eye, dropped, rss_mb, cpu_pct, temp_c`. Buffered in memory, batch-written every 5 s, deleted after 14 days.
 - **Ground truth** (`labels(run_id, session_id, source, label, ts_start, ts_end)` + `protocol_runs(protocol, session_id, started, ended, status, grace_s)`): `analytics/protocol.py` runs scripted protocols from `analytics/protocols/*.yaml` (first: `presence.yaml`). Each run starts and stops its own session, refuses if one is open or the tracker isn't running, and labels the true physical state (metrics apply the event rules). `ts_end` NULL = instant label. It announces actions in the terminal (and with a beep or `espeak` if a speaker exists) and writes the true timeline. Examples:
   - **blink protocol:** blink once at each beep, 30 beeps at random 2–5 s intervals
   - **look-away protocol:** look at the screen, then left, lap and right for 10 s each
