@@ -171,3 +171,18 @@ def test_opencv_threads_option():
         assert apply_opencv_threads(None) == 2      # None = leave as is
     finally:
         cv2.setNumThreads(before)
+
+
+def test_on_result_callbacks_get_each_result_and_errors_dont_stop_the_pipeline(capsys):
+    cam = FakeCamera()
+    got = []
+
+    def broken(result):
+        raise RuntimeError("consumer bug")
+
+    pipe = Pipeline(cam, W, H, src_shape=SRC, on_result=[broken, got.append])
+    for _ in range(3):
+        cam.advance()
+        assert pipe.step() is not None
+    assert [r["seq"] for r in got] == [1, 2, 3]   # later callbacks still run
+    assert "consumer bug" in capsys.readouterr().err

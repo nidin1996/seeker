@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import cv2
@@ -81,11 +82,14 @@ class Pipeline:
     """
 
     def __init__(self, camera, width: int = 320, height: int = 240, reuse: bool = True,
-                 src_shape: tuple = (HEIGHT, WIDTH, 3), detectors=()):
+                 src_shape: tuple = (HEIGHT, WIDTH, 3), detectors=(), on_result=()):
         self.camera = camera
         self.size = (width, height)  # OpenCV takes (width, height); numpy shapes are (h, w)
         self.reuse = reuse
         self.detectors = list(detectors)
+        # Called with each frame's result dict, in the pipeline thread, after publishing.
+        # Used by tracker/main.py to feed events and sessions. Keep them fast.
+        self.on_result = list(on_result)
         self.last_seq = 0
         self._lock = threading.Lock()  # guards display / _results / _published_seq
         self._thread = None
@@ -128,7 +132,13 @@ class Pipeline:
             self._results = results
             self._published_seq = seq
         self.last_seq = seq
-        return {"seq": seq, "ts": ts, "ms": (time.perf_counter() - t0) * 1000, "results": results}
+        result = {"seq": seq, "ts": ts, "ms": (time.perf_counter() - t0) * 1000, "results": results}
+        for fn in self.on_result:
+            try:
+                fn(result)
+            except Exception:  # a broken consumer must not stop frame processing
+                traceback.print_exc()
+        return result
 
     def copy_small(self, out: np.ndarray) -> tuple[int, dict]:
         """Copy the latest published small frame into `out`.
