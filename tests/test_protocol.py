@@ -183,3 +183,11 @@ def test_add_label_instant(tmp_path):
     add_label(store.path, "blink", 5.0, None, None, "hotkey")
     assert db_rows(store, "SELECT label, ts_end, run_id FROM labels") == \
            [{"label": "blink", "ts_end": None, "run_id": None}]
+
+
+def test_look_away_yaml_loads():
+    p = load_protocol("look_away")
+    assert len(p.steps) == 10 and p.grace_s == 2
+    assert {s.label for s in p.steps} == {"present", "look_away", "still"}
+    assert any(s.label == "still" and s.duration_s >= 20 for s in p.steps)
+    assert any(s.label == "look_away" and s.duration_s < 5 for s in p.steps)     # must NOT fire

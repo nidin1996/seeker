@@ -32,7 +32,7 @@ import numpy as np
 import yaml
 
 PROTOCOLS_DIR = Path(__file__).resolve().parent / "protocols"
-ALLOWED_LABELS = {"present", "absent", "look_away", "blink", "drowsy"}
+ALLOWED_LABELS = {"present", "absent", "look_away", "still", "blink", "drowsy"}  # still = on screen, holding still (jitter)
 TRACKER_MAX_AGE_S = 20  # newest health row must be younger than this (written every 10 s)
 
 SCHEMA = """

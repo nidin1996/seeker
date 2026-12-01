@@ -1,0 +1,19 @@
+# Look-away protocol: ground truth for headpose (look_away events) and head-pose jitter.
+# Labels are the TRUE state. "still" counts as on screen and is where jitter is measured.
+# The 3 s glance is labelled look_away but is shorter than the 5 s rule, so the detector
+# must NOT fire for it. Calibrate first: python -m tracker.detectors.headpose calibrate
+name: look_away
+description: Look away left, down and right for 10 s each, hold still for 20 s, and one short glance.
+prepare_s: 10
+grace_s: 2      # turning the head is quicker than walking away
+steps:
+  - {say: "Look at the screen",                                  label: present,   duration_s: 20}
+  - {say: "Turn your head to the LEFT, away from the screen",    label: look_away, duration_s: 10}
+  - {say: "Back to the screen",                                  label: present,   duration_s: 15}
+  - {say: "Look down at your LAP",                               label: look_away, duration_s: 10}
+  - {say: "Back to the screen",                                  label: present,   duration_s: 15}
+  - {say: "Turn your head to the RIGHT, away from the screen",   label: look_away, duration_s: 10}
+  - {say: "Back to the screen",                                  label: present,   duration_s: 15}
+  - {say: "Look at the screen and hold COMPLETELY STILL",        label: still,     duration_s: 20}
+  - {say: "Short glance to the side, then straight back",        label: look_away, duration_s: 3}
+  - {say: "Back to the screen",                                  label: present,   duration_s: 15}
