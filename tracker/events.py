@@ -101,6 +101,19 @@ class BinaryDebouncer:
         return None
 
 
+def look_away_debouncer(cfg: dict | None = None) -> BinaryDebouncer:
+    """look_away after the head pose has been outside the screen range for 5 s (CLAUDE.md).
+    "look_back" (internal, not stored) confirms the return; the tracker then fills in the
+    look_away event's duration."""
+    c = cfg or {}
+    return BinaryDebouncer(
+        on_event="look_away", off_event="look_back",
+        on_after=c.get("away_after_s", 5.0), off_after=c.get("back_after_s", 1.0),
+        flicker_tolerance=c.get("flicker_tolerance_s", 0.5),
+        max_gap=c.get("max_gap_s", 2.0), source="camera",
+    )
+
+
 def presence_debouncer(cfg: dict | None = None) -> BinaryDebouncer:
     """Debouncer for the presence detector, thresholds from config.yaml events.presence."""
     c = cfg or {}

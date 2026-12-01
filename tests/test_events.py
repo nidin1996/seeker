@@ -158,3 +158,14 @@ def test_returning_during_threshold_window_never_fires_late_event():
         feed(deb, 5.0, 5.0 + gone, False, events=ev)
         feed(deb, 5.0 + gone, 25.0, True, events=ev)
         assert names(ev) == [("present", 0.0)], gone
+
+
+def test_look_away_debouncer_thresholds_from_config():
+    from tracker.events import look_away_debouncer
+    c = load_config()["events"]["look_away"]
+    deb = look_away_debouncer(c)
+    assert (deb.on_event, deb.off_event, deb.on_after, deb.off_after) == ("look_away", "look_back", 5, 1)
+    ev = feed(deb, 0.0, 10.0, False)                  # on screen
+    feed(deb, 10.0, 15.1, True, events=ev)            # away 5 s
+    feed(deb, 15.1, 17.0, False, events=ev)           # back
+    assert names(ev) == [("look_back", 0.0), ("look_away", 10.0), ("look_back", 15.1)]
