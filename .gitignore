@@ -43,6 +43,7 @@ models/*.part
 models/*.param
 models/*.bin
 models/*.onnx
+models/*.yaml
 
 # Local data: SQLite store with sessions and events (private to the Pi)
 data/
