@@ -53,6 +53,21 @@ detectors:
                           # after start and after each session start
     max_box_age_s: 0.5    # use the face path's box only if it is at most this old
 
+  blink:
+    enabled: true         # needs eyes; runs on the eye path after eyes
+    # Starting values (not tuned yet): analytics/tune.py picks k on the blink protocol.
+    k: 0.8                # dip starts when smoothed EAR < recent open level x k
+                          # (5 s eyes-closed sat at 0.72-0.83 x the open level in the eyes Check)
+    release_margin: 0.05  # dip ends at open level x (k + 0.05): hysteresis against flicker
+    min_ms: 100           # blinks last 100-500 ms (CLAUDE.md)
+    max_ms: 500
+    ref_window_s: 3.0     # recent open level = median of the last 3 s outside dips
+    ref_min_s: 1.0        # before 1 s of history: the session's open-eye baseline instead
+    min_cutoff: 3.0       # One-Euro on EAR: light smoothing, a blink is only 2-5 frames at 15 fps
+    beta: 0.5
+    d_cutoff: 1.0
+    max_gap_s: 0.3        # face lost longer than this cancels a dip in progress
+
 events:
   presence:
     present_after_s: 3        # CLAUDE.md: face in frame for >= 3 s
