@@ -1,0 +1,226 @@
+"""Tests for analytics/signals.py: temporary database, fake clocks, fake results. No images."""
+
+import sqlite3
+import time
+
+import pytest
+
+from analytics.signals import SignalLogger, from_config
+
+
+class Clock:
+    """wall = 1,000,000 + mono."""
+    def __init__(self):
+        self.t = 100.0
+
+    def mono(self):
+        return self.t
+
+    def wall(self):
+        return 1_000_000.0 + self.t
+
+
+def result(ts, present=True, conf=0.9, box=(10, 20, 60, 80)):
+    return {"ts": ts, "seq": 1, "ms": 30.0,
+            "results": {"presence": {"present": present, "confidence": conf if present else 0.0,
+                                     "faces": int(present), "box": box if present else None, "ms": 25.0}}}
+
+
+def make(tmp_path, **kw):
+    clock = Clock()
+    state = {"sid": None, "dropped": 0}
+    log = SignalLogger(tmp_path / "s.db", session_id=lambda: state["sid"],
+                       camera_stats=lambda: {"dropped": state["dropped"]},
+                       wall=clock.wall, mono=clock.mono, **kw)
+    return log, clock, state
+
+
+def rows(log, table="signals"):
+    db = sqlite3.connect(log.path)
+    db.row_factory = sqlite3.Row
+    return [dict(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+
+
+def test_two_rows_per_frame_with_wall_time_and_latency(tmp_path):
+    log, clock, state = make(tmp_path)
+    state["sid"] = 7
+    clock.t = 100.05                                 # result handled 50 ms after capture
+    log.log_result(result(100.0))
+    assert rows(log) == []                           # nothing on disk before a flush
+    assert log.flush() == 2
+    r = rows(log)
+    assert [(x["detector"], x["name"], x["value"]) for x in r] == [
+        ("presence", "confidence", 0.9), ("presence", "face_h_px", 80.0)]
+    assert r[0]["ts"] == pytest.approx(1_000_100.0)  # capture time, in wall clock
+    assert r[0]["latency_ms"] == pytest.approx(50.0)
+    assert r[0]["session_id"] == 7
+
+
+def test_no_face_logs_zero_confidence_and_null_height(tmp_path):
+    log, clock, _ = make(tmp_path)
+    log.log_result(result(100.0, present=False))
+    log.flush()
+    assert [(x["name"], x["value"]) for x in rows(log)] == [("confidence", 0.0), ("face_h_px", None)]
+
+
+def test_unknown_detectors_are_ignored(tmp_path):
+    log, clock, _ = make(tmp_path)
+    log.log_result({"ts": 100.0, "results": {"fake": {"x": 1}}})
+    assert log.flush() == 0 and log.frames == 1
+
+
+def test_batch_is_one_transaction(tmp_path, monkeypatch):
+    log, clock, _ = make(tmp_path)
+    for i in range(50):                              # 5 s at 10 fps
+        log.log_result(result(100.0 + i / 10))
+    calls = []
+    real = sqlite3.Connection.executemany
+    orig_connect = log._connect
+
+    def counting_connect():
+        db = orig_connect()
+
+        class Wrapped:
+            def __getattr__(self, n):
+                return getattr(db, n)
+
+            def __enter__(self):
+                db.__enter__()
+                return self
+
+            def __exit__(self, *a):
+                return db.__exit__(*a)
+
+            def executemany(self, sql, data):
+                data = list(data)
+                calls.append(len(data))
+                return real(db, sql, data)
+
+            def close(self):
+                db.close()
+        return Wrapped()
+
+    monkeypatch.setattr(log, "_connect", counting_connect)
+    assert log.flush() == 100
+    assert calls == [100]                            # one executemany, one commit
+    assert len(rows(log)) == 100
+
+
+def test_buffer_cap_drops_oldest_and_counts(tmp_path):
+    log, clock, _ = make(tmp_path, max_buffer=10)
+    for i in range(8):                               # 16 rows into a 10-row buffer
+        log.log_result(result(100.0 + i))
+    assert log.rows_dropped == 6
+    log.flush()
+    r = rows(log)
+    assert len(r) == 10
+    assert r[0]["ts"] == pytest.approx(1_000_103.0)  # frames 0-2 (and half of 3) gone
+    assert r[-1]["ts"] == pytest.approx(1_000_107.0)
+
+
+def test_health_row(tmp_path):
+    log, clock, state = make(tmp_path)
+    state["sid"] = 3
+    for i in range(100):                             # 100 frames ...
+        log.log_result(result(100.0 + i / 10))
+    state["dropped"] = 66
+    clock.t = 110.0                                  # ... in 10 s
+    h = log.write_health()
+    assert h["fps_face"] == pytest.approx(10.0)
+    assert h["dropped"] == 66 and h["session_id"] == 3 and h["fps_eye"] is None
+    assert h["rss_mb"] > 10 and h["cpu_pct"] >= 0
+    stored = rows(log, "health")
+    assert len(stored) == 1 and stored[0]["fps_face"] == pytest.approx(10.0)
+    clock.t = 120.0                                  # next interval: no new frames
+    assert log.write_health()["fps_face"] == 0 and log.write_health()["dropped"] == 0
+
+
+def test_rows_older_than_14_days_are_deleted(tmp_path):
+    log, clock, _ = make(tmp_path)
+    now = clock.wall()
+    db = sqlite3.connect(log.path)
+    with db:
+        for age_days in (20, 15, 13, 1):
+            db.execute("INSERT INTO signals VALUES (?, NULL, 'presence', 'confidence', 1, 1)",
+                       (now - age_days * 86400,))
+            db.execute("INSERT INTO health (ts) VALUES (?)", (now - age_days * 86400,))
+    assert log.purge() == 4                          # 2 old signals + 2 old health rows
+    left = [round((now - r[0]) / 86400) for r in db.execute("SELECT ts FROM signals ORDER BY ts")]
+    assert left == [13, 1]
+
+
+def test_background_thread_flushes_and_stop_writes_the_rest(tmp_path):
+    log = SignalLogger(tmp_path / "t.db", flush_every=0.05, health_every=0.1)
+    log.start()
+    log.log_result(result(time.monotonic()))
+    deadline = time.monotonic() + 2
+    while log.rows_written < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert log.rows_written == 2                     # written by the thread
+    while not rows(log, "health") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(rows(log, "health")) >= 1             # health row written by the thread
+    log.flush_every = 3600                           # no more periodic flushes ...
+    time.sleep(0.06)
+    log.log_result(result(time.monotonic()))
+    log.stop()                                       # ... so this row comes from the final flush
+    assert log.rows_written == 4
+
+
+def test_from_config_disabled_and_enabled(tmp_path):
+    off = {"analytics": {"signals": {"enabled": False}}}
+    assert from_config(off, tmp_path / "a.db", lambda: None, None) is None
+    assert from_config({}, tmp_path / "a.db", lambda: None, None) is None
+    on = {"analytics": {"signals": {"enabled": True, "flush_every_s": 5, "retention_days": 14,
+                                    "max_buffer_rows": 123}}}
+    log = from_config(on, tmp_path / "a.db", lambda: None, None)
+    assert log.flush_every == 5 and log._buf.maxlen == 123 and log.retention_s == 14 * 86400
+
+
+def test_config_matches_claude_md(tmp_path):
+    from tracker.pipeline import load_config
+    c = load_config()["analytics"]["signals"]
+    assert c["enabled"] is True
+    assert (c["flush_every_s"], c["health_every_s"], c["retention_days"]) == (5, 10, 14)
+
+
+def test_tracker_feeds_the_logger(tmp_path):
+    """Tracker wiring: frames through the real Pipeline end up as signal rows."""
+    import numpy as np
+    from tracker.main import Tracker
+    from tracker.store import Store
+
+    class Cam:
+        seq = 0
+
+        def start(self):
+            return self
+
+        def stop(self):
+            pass
+
+        def stats(self):
+            return {"dropped": 0}
+
+        def get_latest(self, out=None):
+            self.seq += 1
+            out = np.zeros((480, 640, 3), np.uint8) if out is None else out
+            return out, time.monotonic(), self.seq
+
+    class Face:
+        name = "presence"
+
+        def process(self, frame, ts):
+            return {"present": True, "confidence": 0.8, "faces": 1, "box": (1, 2, 3, 40), "ms": 1.0}
+
+    cfg = {"pipeline": {"width": 32, "height": 24, "fps": 200},
+           "analytics": {"signals": {"enabled": True, "flush_every_s": 0.05}}}
+    tr = Tracker(cfg, camera_factory=Cam, detectors=[Face()],
+                 store=Store(tmp_path / "w.db"), log=lambda *_: None).start()
+    deadline = time.monotonic() + 2
+    while tr.signals.rows_written < 20 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    tr.stop()
+    r = rows(tr.signals)
+    assert len(r) >= 20 and {x["name"] for x in r} == {"confidence", "face_h_px"}
+    assert {x["value"] for x in r if x["name"] == "face_h_px"} == {40.0}
