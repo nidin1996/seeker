@@ -14,9 +14,9 @@ cd ~/seeker && source .seeker/bin/activate
 | [`signals.py`](signals.py) | Raw per-frame numbers + health every 10 s (see [signals results](#signalspy-per-frame-raw-values-and-health)) | ✅ done |
 | `tracker.pipeline --compare-detectors` | What do the detectors cost in fps, CPU and memory? (see [OpenCV results](#opencv-detector-cost-and-threads)) | ✅ done |
 | [`labels.py`](labels.py) | Ground truth from hotkeys during real sessions (optional) | ✅ done |
-| [`protocol.py`](protocol.py) | Scripted test runs (`protocols/*.yaml`) that write their own ground truth | ✅ done |
+| [`protocol.py`](protocol.py) | Scripted test runs (`protocols/*.yaml`: presence, look_away, blink) that write their own ground truth; beep steps write an instant label per beep | ✅ done |
 | [`metrics.py`](metrics.py) | Precision / recall / F1, latency, false alarms per hour, cost (see [presence score](#presence-score-metricspy--reportpy)) | ✅ done |
-| `tune.py` | Replay logged signals with other thresholds | planned |
+| [`tune.py`](tune.py) | Replay logged signals with other settings and suggest values (blink: k × smoothing); never writes config | ✅ done |
 | [`report.py`](report.py) | HTML report with SVG timeline, appends to `reports/history.csv` | ✅ done |
 
 The planned tools are described in the **Analytics** section of [`../CLAUDE.md`](../CLAUDE.md).
