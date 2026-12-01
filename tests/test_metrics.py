@@ -250,3 +250,69 @@ def test_compare_uses_each_methods_own_angles_and_range():
     assert cmp["baseline"]["detector"] == "look_away[baseline]"
     # without screen_full the full method can't be compared (no range = no look_away)
     assert [s["method"] for s in compare_headpose(d, {"detectors": {"headpose": {"screen": SCR}}})] == ["baseline"]
+
+
+# --- blink ----------------------------------------------------------------------------------
+def blink_data(detected, beeps=(1020.0, 1023.0, 1027.0, 1030.0), values=None):
+    """Warm-up 1000-1015, beep step 1015-1035 with instant blink labels at the beeps."""
+    from analytics.metrics import SessionData
+    det = [(t, "blink") for t in detected]
+    return SessionData(session={"id": 5, "started": 990.0, "ended": 1040.0, "topic": "protocol: blink"},
+                       run={"grace_s": 0.8, "protocol": "blink", "status": "completed"},
+                       labels=[("present", 1000.0, 1015.0), ("present", 1015.0, 1035.0)],
+                       detected=det, snapshot=[], signal=[], health=[],
+                       event_values=values or {(t, "blink"): 200.0 for t in detected},
+                       instants=[("blink", t) for t in beeps])
+
+
+def test_blink_window_is_the_beep_step():
+    from analytics.metrics import blink_window
+    assert blink_window(blink_data([])) == (1015.0, 1035.0)
+    assert blink_window(blink_data([], beeps=())) is None
+
+
+def test_blink_score_with_reaction_time_tolerance_and_rate_error():
+    from analytics.metrics import score_blink
+    # beeps 1020 / 1023 / 1027 / 1030: blinks +0.4 (ok), +1.0 (ok, inside 0.8 + 0.3),
+    # none for 1027 (missed), +1.2 at 1031.2 (too late: false alarm), one extra at 1025.
+    # 1005 is in the warm-up: not scored.
+    s = score_blink(blink_data([1005.0, 1020.4, 1024.0, 1025.0, 1031.2]))
+    o = s["overall"]
+    assert (o["tp"], o["fp"], o["fn"]) == (2, 2, 2)
+    assert o["precision"] == 0.5 and o["recall"] == 0.5
+    assert s["true_rate_per_min"] == 12.0 and s["detected_rate_per_min"] == 12.0   # 4 in 20 s
+    assert s["rate_error_per_min"] == 0.0                         # counts agree even though 2 are wrong
+    assert s["duration_ms_median"] == 200.0
+    assert o["offset_median_s"] == pytest.approx(0.7)
+
+
+def test_blink_slightly_before_the_beep_counts():
+    from analytics.metrics import score_blink
+    s = score_blink(blink_data([1019.75, 1022.6, 1026.8, 1029.71]))
+    assert s["overall"]["tp"] == 3 and s["overall"]["fp"] == 1    # -0.25, -0.4 (too early), -0.2, -0.29
+
+
+def test_score_all_adds_blink_when_there_are_blink_beeps():
+    from analytics.metrics import score_all
+    assert [s["detector"] for s in score_all(blink_data([1020.4]))] == ["blink"]
+
+
+def test_load_session_reads_instant_labels_and_ear(tmp_path):
+    """A real temporary database: blink beeps (ts_end NULL) and EAR per eye come back."""
+    from analytics.metrics import load_session
+    from analytics.protocol import add_label
+    from analytics.signals import SignalLogger
+    from tracker.store import Store
+    store = Store(tmp_path / "m.db")
+    sid = store.start_session("protocol: blink", ts=1000.0)["id"]
+    add_label(store.path, "present", 1000.0, 1010.0, sid, "protocol")
+    add_label(store.path, "blink", 1004.0, None, sid, "protocol")
+    store.add_event(1004.3, "camera", "blink", 180.0, 1.0, sid)
+    log = SignalLogger(store.path, session_id=lambda: sid, wall=lambda: 1005.0, mono=lambda: 5.0)
+    log.log_result({"ts": 4.0, "seq": 1, "ms": 1, "path": "eye",
+                    "results": {"eyes": {"ok": True, "ear_right": 0.2, "ear_left": 0.3, "ear": 0.25}}})
+    log.flush()
+    d = load_session(store.path, sid)
+    assert d.labels == [("present", 1000.0, 1010.0)] and d.instants == [("blink", 1004.0)]
+    assert d.ear == [(1004.0, pytest.approx(0.25))]
+    assert (1004.3, "blink") in d.detected and d.event_values[(1004.3, "blink")] == 180.0

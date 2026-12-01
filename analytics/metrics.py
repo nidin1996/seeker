@@ -184,6 +184,8 @@ class SessionData:
     health: list[dict]
     event_values: dict = None                 # (ts, event) -> value, e.g. look_away duration
     angles: dict = None                       # headpose name -> [(ts, degrees)]
+    instants: list = None                     # [(label, ts)]: labels with ts_end NULL (e.g. blink)
+    ear: list = None                          # [(ts, mean EAR of both eyes)] from the eye path
 
 
 def load_session(db_path, session_id: int) -> SessionData:
@@ -210,13 +212,24 @@ def load_session(db_path, session_id: int) -> SessionData:
             "AND name = 'confidence' ORDER BY ts", session_id)] if "signals" in tables else []
         health = q("SELECT * FROM health WHERE session_id = ? ORDER BY ts", session_id) \
             if "health" in tables else []
+        instants = [(r["label"], r["ts_start"]) for r in q(
+            "SELECT label, ts_start FROM labels WHERE session_id = ? AND ts_end IS NULL "
+            "ORDER BY ts_start", session_id)] if "labels" in tables else []
+        ear: list = []
+        if "signals" in tables:                  # mean of both eyes, per eye frame
+            per_ts: dict = {}
+            for r in q("SELECT ts, name, value FROM signals WHERE session_id = ? AND detector = 'eyes' "
+                       "AND name IN ('ear_right', 'ear_left') ORDER BY ts", session_id):
+                per_ts.setdefault(r["ts"], []).append(r["value"])
+            ear = [(t, sum(v) / 2) for t, v in per_ts.items() if len(v) == 2]
         angles: dict = {}
         if "signals" in tables:
             for r in q("SELECT ts, name, value FROM signals WHERE session_id = ? AND detector = 'headpose' "
                        "ORDER BY ts", session_id):
                 angles.setdefault(r["name"], []).append((r["ts"], r["value"]))
     values = {(e["ts"], e["event"]): e["value"] for e in events}
-    return SessionData(session, run, labels, detected, snap, signal, health, values, angles)
+    return SessionData(session, run, labels, detected, snap, signal, health, values, angles,
+                       instants, ear)
 
 
 def _score_detector(data: SessionData, rules: list[dict], name: str) -> dict:
@@ -287,6 +300,45 @@ def score_look_away(data: SessionData, cfg: dict | None = None) -> dict:
     grace = float(data.run["grace_s"]) if data.run else 0.0
     out["jitter_deg"] = jitter(data.angles, still, skip_s=grace + 1.0)
     out["still_s"] = sum(b - a for a, b in still)
+    return out
+
+
+BLINK_TOL_S = 0.3  # CLAUDE.md: +-0.3 s for blinks (the protocol's grace adds reaction time)
+
+
+def blink_window(data: SessionData) -> tuple[float, float] | None:
+    """The interval label that holds the blink beeps (the protocol's beep step). Blinks
+    are only scored there: in the warm-up you blink freely, which isn't ground truth."""
+    beeps = [t for label, t in (data.instants or []) if label == "blink"]
+    if not beeps:
+        return None
+    for _, a, b in data.labels:
+        if a <= beeps[0] <= b:
+            return a, max(b, beeps[-1])
+    return beeps[0] - 1.0, beeps[-1] + 2.0      # no interval label (e.g. aborted run)
+
+
+def score_blink(data: SessionData, cfg: dict | None = None) -> dict:
+    """Blinks vs the protocol's beeps: precision / recall / F1 with -0.3 .. grace + 0.3 s
+    around each beep, blink-rate error (|detected - true| per minute) and durations."""
+    rules = [{"event": "blink", "label": "blink", "min_s": 0.0, "tol_s": BLINK_TOL_S}]
+    grace = float(data.run["grace_s"]) if data.run else 0.0
+    window = blink_window(data)
+    if window is None:
+        expected, det, minutes = [], [], 0.0
+    else:
+        lo, hi = window
+        expected = [(t, "blink") for label, t in data.instants if label == "blink"]
+        det = [d for d in data.detected if d[1] == "blink" and lo <= d[0] <= hi]
+        minutes = (hi - lo) / 60
+    out = score(expected, det, rules, grace, minutes * 60)
+    durations = [v for (t, e), v in (data.event_values or {}).items()
+                 if e == "blink" and any(abs(t - d[0]) < 1e-9 for d in det) and v is not None]
+    rate = lambda n: n / minutes if minutes else None
+    out.update(detector="blink", rules=rules, cost=cost(data.health), window=window,
+               true_rate_per_min=rate(len(expected)), detected_rate_per_min=rate(len(det)),
+               rate_error_per_min=abs(len(det) - len(expected)) / minutes if minutes else None,
+               duration_ms_median=percentile(durations, 50), duration_ms_p95=percentile(durations, 95))
     return out
 
 
@@ -363,6 +415,8 @@ def score_all(data: SessionData, cfg: dict | None = None) -> list[dict]:
     if "look_away" in names:
         scores.append(score_look_away(data, cfg))
         scores += compare_headpose(data, cfg)
+    if any(label == "blink" for label, _ in (data.instants or [])):
+        scores.append(score_blink(data, cfg))
     return scores
 
 
@@ -396,6 +450,10 @@ def print_score(s: dict, session: dict, run: dict | None) -> None:
         print(f"jitter while still ({s['still_s']:.0f} s labelled), std in degrees:")
         for a in ("yaw", "pitch", "roll"):
             print(f"  {a:<6} raw {_fmt(j.get(a + '_raw'), 2)}   smoothed {_fmt(j.get(a), 2)}")
+    if s["detector"] == "blink" and s.get("window"):
+        print(f"blink rate: true {_fmt(s['true_rate_per_min'], 1)}/min, detected "
+              f"{_fmt(s['detected_rate_per_min'], 1)}/min, error {_fmt(s['rate_error_per_min'], 1)}/min; "
+              f"duration median {_fmt(s['duration_ms_median'], 0, ' ms')}, p95 {_fmt(s['duration_ms_p95'], 0, ' ms')}")
     c = s["cost"]
     if c.get("rows"):
         print(f"\ncost: fps {_fmt(c['fps_mean'], 1)} (min {_fmt(c['fps_min'], 1)}), CPU {_fmt(c['cpu_mean'], 1)}% "
@@ -418,10 +476,10 @@ def main(argv=None) -> int:
     except LookupError as e:
         print(e, file=sys.stderr)
         return 1
-    scores = score_all(data, cfg) if data.labels else []
+    scores = score_all(data, cfg) if data.labels or data.instants else []
     if not scores:
         print(f"session {args.session_id} has no labels to score: run a protocol "
-              "(python -m analytics.protocol presence | look_away) or use analytics.labels", file=sys.stderr)
+              "(python -m analytics.protocol presence | look_away | blink) or use analytics.labels", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(scores, indent=2))
