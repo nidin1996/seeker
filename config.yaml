@@ -31,3 +31,7 @@ events:
 
 store:
   path: data/seeker.db   # SQLite: sessions + events. Private to the Pi (gitignored, localhost-only API)
+
+api:
+  host: 127.0.0.1   # localhost only: the Pi itself and the VS Code/SSH tunnel (see CLAUDE.md Sessions)
+  port: 8000
