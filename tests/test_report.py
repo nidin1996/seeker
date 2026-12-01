@@ -76,3 +76,33 @@ def test_signal_line_breaks_where_no_face_was_logged():
     d.signal = pts
     assert timeline_svg(d, score_presence(d)).count("<polyline") == 2
     assert split_at_gaps([]) == []
+
+
+def test_angle_lane_with_screen_range_and_look_away_section(tmp_path):
+    from analytics.metrics import score_look_away
+    d = data()
+    d.labels = [("present", 1000, 1020), ("look_away", 1020, 1030), ("still", 1030, 1060)]
+    d.angles = {"yaw": [(1000 + i / 10, 40.0 if 1020 <= 1000 + i / 10 < 1030 else 0.0) for i in range(600)],
+                "pitch": [(1000 + i / 10, 5.0) for i in range(600)]}
+    d.detected = [(1021.0, "look_away")]
+    d.event_values = {(1021.0, "look_away"): 9.0}
+    s = score_look_away(d)
+    screen = {"yaw": [-20, 10], "pitch": [0, 20]}
+    svg = timeline_svg(d, [s], screen=screen)
+    assert svg.count('class="ang-yaw"') == 1 and svg.count('class="ang-pitch"') == 1
+    assert svg.count('class="scr-yaw"') == 1 and svg.count('class="scr-pitch"') == 1
+    page = render_html(d, [s], screen)
+    assert "Head-pose jitter while still" in page and "look_away events" in page
+
+
+def test_history_header_is_migrated_once(tmp_path):
+    old = tmp_path / "history.csv"
+    old_fields = HISTORY_FIELDS[:18]                                       # the header before 1c
+    old.write_text(",".join(old_fields) + "\n" + ",".join(["x"] * 18) + "\n")
+    d = data()
+    write_report(d, score_presence(d), tmp_path)
+    rows = list(csv.DictReader(open(old)))
+    assert list(rows[0]) == HISTORY_FIELDS and len(rows) == 2
+    assert rows[0]["date"] == "x" and rows[0]["jitter_yaw_deg"] == ""     # old row kept, new column empty
+    write_report(d, score_presence(d), tmp_path)
+    assert open(old).read().count("date,git_commit") == 1
