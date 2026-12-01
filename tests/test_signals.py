@@ -240,3 +240,18 @@ def test_tracker_feeds_the_logger(tmp_path):
     r = rows(tr.signals)
     assert len(r) >= 20 and {x["name"] for x in r} == {"confidence", "face_h_px"}
     assert {x["value"] for x in r if x["name"] == "face_h_px"} == {40.0}
+
+
+def test_both_method_logs_each_methods_angles(tmp_path):
+    log, clock, _ = make(tmp_path)
+    r = result(100.0)
+    hp = {"ok": True, "yaw_raw": 1.0, "pitch_raw": 2.0, "roll_raw": 3.0, "yaw": 1.0, "pitch": 2.0, "roll": 3.0}
+    for m in ("baseline", "full"):
+        hp.update({f"{k}_{m}": v for k, v in list(hp.items()) if k in ("yaw_raw", "pitch_raw", "roll_raw",
+                                                                      "yaw", "pitch", "roll")})
+    r["results"]["headpose"] = hp
+    log.log_result(r)
+    log.flush()
+    names = {x["name"] for x in rows(log) if x["detector"] == "headpose"}
+    assert {"yaw", "yaw_full", "yaw_raw_full", "yaw_baseline", "roll_raw_baseline"} <= names
+    assert len(names) == 18

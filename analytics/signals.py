@@ -72,10 +72,18 @@ def _presence(r: dict) -> list[tuple[str, float | None]]:
             ("face_h_px", float(box[3]) if box else None)]
 
 
+HEADPOSE_NAMES = ("yaw_raw", "pitch_raw", "roll_raw", "yaw", "pitch", "roll")
+
+
 def _headpose(r: dict) -> list[tuple[str, float | None]]:
+    """The angles events use (plain names), plus, in method 'both', each method's own set
+    (e.g. yaw_full, yaw_raw_baseline) so the two can be compared from one recording."""
     if not r.get("ok"):
         return []
-    return [(n, float(r[n])) for n in ("yaw_raw", "pitch_raw", "roll_raw", "yaw", "pitch", "roll")]
+    rows = [(n, float(r[n])) for n in HEADPOSE_NAMES]
+    for m in ("baseline", "full"):
+        rows += [(f"{n}_{m}", float(r[f"{n}_{m}"])) for n in HEADPOSE_NAMES if f"{n}_{m}" in r]
+    return rows
 
 
 EXTRACTORS = {"presence": _presence, "headpose": _headpose}
