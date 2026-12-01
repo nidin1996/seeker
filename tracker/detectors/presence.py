@@ -25,7 +25,7 @@ def summarize(faces: np.ndarray | None, width: int, height: int, ms: float) -> d
     With several faces we report the largest, which is the person closest to the camera.
     """
     if faces is None or len(faces) == 0:
-        return {"present": False, "confidence": 0.0, "faces": 0, "box": None, "ms": ms}
+        return {"present": False, "confidence": 0.0, "faces": 0, "box": None, "points": None, "ms": ms}
     i = int(np.argmax(faces[:, 2] * faces[:, 3]))
     x, y, w, h = faces[i, :4]
     # Boxes can stick out of the frame when a face is at the edge: clip to the image.
@@ -36,6 +36,8 @@ def summarize(faces: np.ndarray | None, width: int, height: int, ms: float) -> d
         "confidence": float(faces[i, 14]),
         "faces": int(len(faces)),
         "box": (x0, y0, max(0, x1 - x0), max(0, y1 - y0)),
+        # 5 points: right eye, left eye, nose tip, right & left mouth corner (used by headpose)
+        "points": [(float(faces[i, 4 + 2 * k]), float(faces[i, 5 + 2 * k])) for k in range(5)],
         "ms": ms,
     }
 
@@ -59,7 +61,7 @@ class PresenceDetector:
         self._det = cv2.FaceDetectorYN.create(str(path), "", self.size,
                                               min_confidence, nms_threshold, 50)
 
-    def process(self, frame: np.ndarray, ts: float) -> dict:
+    def process(self, frame: np.ndarray, ts: float, ctx: dict | None = None) -> dict:
         h, w = frame.shape[:2]
         if (w, h) != self.size:
             self._det.setInputSize((w, h))

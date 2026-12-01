@@ -25,7 +25,7 @@ def fake_faces(*rows):
 def test_summarize_no_faces():
     for faces in (None, np.zeros((0, 15), np.float32)):
         assert summarize(faces, 320, 240, 5.0) == {
-            "present": False, "confidence": 0.0, "faces": 0, "box": None, "ms": 5.0}
+            "present": False, "confidence": 0.0, "faces": 0, "box": None, "points": None, "ms": 5.0}
 
 
 def test_summarize_picks_largest_face():
@@ -34,6 +34,7 @@ def test_summarize_picks_largest_face():
     assert r["present"] and r["faces"] == 2
     assert r["box"] == (100, 50, 90, 110)
     assert r["confidence"] == pytest.approx(0.70)    # the large face's score, not the max
+    assert len(r["points"]) == 5
 
 
 def test_summarize_clips_box_to_frame():
@@ -62,7 +63,7 @@ def test_noise_frame_gives_valid_result_and_handles_other_sizes():
     rng = np.random.default_rng(1)
     for h, w in ((240, 320), (120, 160)):            # second size: setInputSize path
         r = det.process(rng.integers(0, 256, (h, w, 3), dtype=np.uint8), ts=0.0)
-        assert set(r) == {"present", "confidence", "faces", "box", "ms", "ts"}
+        assert set(r) == {"present", "confidence", "faces", "box", "points", "ms", "ts"}
         assert 0.0 <= r["confidence"] <= 1.0
         if r["box"]:
             x, y, bw, bh = r["box"]
