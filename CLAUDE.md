@@ -7,7 +7,7 @@ I think I have ADHD. Seeker helps me see my own attention patterns (time at the 
 ## Status and roadmap
 | Part | Steps | Goal | Status |
 |---|---|---|---|
-| A. Foundations | 0–7 | in-memory capture pipeline, debug stream, YuNet presence, debounced events, SQLite store, automatic sessions | **done** |
+| A. Foundations | 0–7 | in-memory capture pipeline, debug stream, YuNet presence, debounced events, SQLite store, manual sessions, `main.py` wiring | **done** |
 | B. Detectors | 8–16 | head pose, blink rate, drowsiness, each scored against ground truth | next |
 | C. Pipeline study | 17–21 | find the best width / height / fps for any webcam + machine; auto-profile | |
 | D. Daily use | 22–25 | focus/hyperfocus, patterns, dashboard, nudges, run on boot | |
@@ -43,9 +43,9 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - Venv **`.seeker`** at `~/seeker/.seeker`: `source ~/seeker/.seeker/bin/activate`. If missing, run `which python` / ask me; don't create a new venv.
 - Install with `pip` inside the venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (contrib provides `cv2.face` for Facemark LBF). Never add `opencv-python` or `opencv-python-headless`: they share the `cv2/` folder and break each other.
 - **MediaPipe is not used** (doesn't run on this Pi). Don't suggest or install it.
-- Models live in `models/` (gitignored); `models/README.md` lists file, source URL, size, SHA256 and measured RSS cost; `scripts/get_models.sh` downloads them.
+- Models live in `models/` (gitignored). **Today:** `python -m models.download` downloads them (pinned URL + SHA256). **Planned (Part C):** `models/README.md` listing file, source URL, size, SHA256 and measured RSS cost, and `scripts/get_models.sh`.
 - No monitor on the Pi: never `cv2.imshow` or GUI windows. Debug views go through the MJPEG stream (`http://localhost:8000/stream` via VS Code port forwarding).
-- **Cross-platform code:** camera access goes through `tracker/camera/` only. Linux uses V4L2 (`cv2.CAP_V4L2`, `v4l2-ctl`), macOS uses AVFoundation (`cv2.CAP_AVFOUNDATION`). No Pi-only calls outside `tracker/platform.py` (e.g. `vcgencmd` for temperature, with a fallback when it doesn't exist).
+- **Cross-platform code (planned for Part C; today the camera code is `tracker/capture.py`):** camera access goes through `tracker/camera/` only. Linux uses V4L2 (`cv2.CAP_V4L2`, `v4l2-ctl`), macOS uses AVFoundation (`cv2.CAP_AVFOUNDATION`). No Pi-only calls outside `tracker/platform.py` (e.g. `vcgencmd` for temperature, with a fallback when it doesn't exist).
 - Don't run `sudo` or apt installs without asking me first.
 
 ## Image pipeline rules: in memory only
@@ -61,7 +61,7 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - **Measure every step:** RSS (`psutil`) and `free -m` before/after; RSS must not grow over a 5-minute run.
 
 ## Memory caps (measured on the Pi 4, 7.8 GB)
-Baseline: about 5.8 GB available at idle, 2 GB swap unused; base imports about 136 MB RSS; camera + pipeline without detectors about 66 MB RSS.
+Baseline: about 5.8 GB available at idle, 2 GB swap unused; base imports about 90 MB RSS (cv2, numpy, ncnn, fastapi, uvicorn, yaml, psutil); camera + pipeline without detectors about 66 MB RSS.
 - **Tracker process: target RSS ≤ 512 MB, hard cap 1 GB.** API process if separate: ≤ 256 MB.
 - **Leak rule:** after 60 s warm-up, RSS may grow by at most 20 MB over 5 minutes.
 - **No swap** during a run. systemd: `MemoryHigh=768M`, `MemoryMax=1G`. `--stats` warns above 512 MB.
@@ -121,8 +121,13 @@ Lab-report README in `analytics/studies/pipeline/README.md`: question, setup, me
   3. Choose the cheapest remaining config (lowest CPU).
   4. Then write a **general rule** (face px and fps thresholds) that auto-calibration uses on new machines.
 
-## Sessions (automatic, done in Part A)
-Start after `present` for 30 s; end after `absent` for 15 min; shorter absences ≥ 3 min are breaks. Optional intent via `python -m tracker.sessions intent "<text>"` or the dashboard.
+## Sessions (manual, done in Part A)
+- **Manual only:** a session starts with `python -m tracker.sessions start <topic>` and ends only with `python -m tracker.sessions stop`. No automatic start or end, no break events, no intent command.
+- `start` / `stop` write `session_start` / `session_end` events (source `session`) in the same transaction as the session row. At most one open session (enforced by the database).
+- The CLI works with or without the tracker running; the tracker re-reads the open session every 2 s.
+- **Start snapshot:** when the tracker notices a new session, it writes the camera's current confirmed state (`present`/`absent`) as the session's first camera event, timed at the session start. If the camera hasn't confirmed a state yet, the first real event follows when it does.
+- Events outside a session are stored with `session_id` NULL.
+- Session data is private: SQLite `data/seeker.db` (gitignored); the API listens on `127.0.0.1` for now (Pi + VS Code/SSH tunnel). Home-network access for the dashboard is decided in Part D.
 
 ## Attention patterns (Part D)
 Per session, per day and per hour of day, compared with my own 7-day median, never with a "normal" value:
@@ -131,7 +136,7 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 - `look_away` count per hour and median length
 - blink rate per hour, and its change over a session (a falling rate often means screen strain or tiredness)
 - `drowsy` episodes and PERCLOS trend
-- breaks, and the longest stretch without one
+- breaks (absences ≥ 3 min, derived from `absent` events), and the longest stretch without one
 - `hyperfocus` episodes
 
 ## Nudges (Part D)
@@ -149,20 +154,20 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 ~/seeker/
   .seeker/                 # venv (don't touch)
   models/                  # model files (gitignored) + README.md
-  profiles/                # pipeline profiles per host + camera (yaml, committed)
-  scripts/get_models.sh
+  profiles/                # pipeline profiles per host + camera (yaml, committed)   [planned, Part C]
+  scripts/get_models.sh    # [planned, Part C]; today: python -m models.download
   tracker/
     camera/
       discover.py          # list cameras + supported modes, camera_id (V4L2 / AVFoundation)
       capture.py           # capture thread, single latest-frame slot, applies profile camera settings
-    platform.py            # host name, CPU/temp readers with fallbacks
+    platform.py            # host name, CPU/temp readers with fallbacks   [planned, Part C]
     profile.py             # load/save profile, auto-calibration entry point
     pipeline.py            # two-rate loop (face path + eye path), reused buffers
     detectors/             # presence (done), headpose, eyes, blink, drowsy
     filters.py             # One-Euro filter for angles and EAR
     events.py              # debounce signals into events (done)
     fusion.py              # focus, hyperfocus (Part D)
-    store.py, sessions.py  # SQLite + automatic sessions (done)
+    store.py, sessions.py  # SQLite + manual sessions (done)
     patterns.py, nudges.py # Part D
     api.py                 # /stream, /sessions, /analytics, later /, /patterns, /nudges, /snooze, /drink
     web/                   # dashboard (Part D)
@@ -179,9 +184,10 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 
 ## Commands
 - Activate: `source ~/seeker/.seeker/bin/activate`
-- Models: `bash scripts/get_models.sh`
+- Models: `python -m models.download` (later `bash scripts/get_models.sh`)
 - Tracker: `python -m tracker.main` (`--stats` for fps/RSS/CPU)
-- API + dashboard: `uvicorn tracker.api:app --host 0.0.0.0 --port 8000`
+- API (same process as the tracker): `python -m tracker.main`, or `uvicorn tracker.api:app --host 127.0.0.1 --port 8000`
+- Sessions: `python -m tracker.sessions start <topic>` / `python -m tracker.sessions stop`
 - Tests: `pytest -q`
 - Protocol: `python -m analytics.protocol <name>` → report: `python -m analytics.report <session_id>`
 - Pipeline sweep: `python -m analytics.studies.pipeline.sweep --lighting <daylight|lamp|dim> --distance <cm>`
@@ -194,10 +200,9 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 | camera | `look_away` | duration s | head pose outside the calibrated screen range ≥ 5 s |
 | camera | `blink` | duration ms | one blink |
 | camera | `drowsy` | PERCLOS | PERCLOS above threshold over 60 s, or a closure > 1 s |
-| session | `session_start` / `session_end` | duration s | automatic (done) |
-| session | `break_start` / `break_end` | duration s | absent ≥ 3 min inside a session (done) |
+| session | `session_start` / `session_end` | – / duration s | `tracker.sessions start` / `stop` (done) |
 | fusion | `focus_start` / `focus_end` | duration s | present AND looking at screen AND not drowsy, ≥ 60 s |
-| fusion | `hyperfocus` | duration s | present > 90 min (config) with no break |
+| fusion | `hyperfocus` | duration s | present > 90 min (config) with no absence ≥ 3 min |
 | user | `drink` | – | tapped "I drank" on the dashboard |
 | nudge | `nudge` / `nudge_snoozed` | type | nudge shown / snoozed |
 
