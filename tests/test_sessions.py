@@ -16,7 +16,9 @@ def test_start_then_stop(store, capsys):
     assert 'Started session 1: "linear algebra"' in capsys.readouterr().out
     assert main(["stop"], store=store) == 0
     out = capsys.readouterr().out
+    # session_start / session_end markers aren't counted as recorded events
     assert 'Stopped session 1: "linear algebra"' in out and "0 events" in out
+    assert [e["event"] for e in store.events(1)] == ["session_start", "session_end"]
 
 
 def test_second_start_is_refused_with_hint(store, capsys):

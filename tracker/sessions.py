@@ -3,9 +3,9 @@
     python -m tracker.sessions start backpropagation
     python -m tracker.sessions stop
 
-Works whether or not the tracker is running: it only writes to the SQLite store, and the
-tracker picks up the open session from there. Automatic sessions (camera + Mac activity)
-come later; these commands stay as manual overrides.
+Sessions are manual: they start and end only with these commands. Each writes a
+session_start / session_end event. Works whether or not the tracker is running: it only
+writes to the SQLite store, and the tracker picks up the open session within 2 s.
 """
 
 import argparse
@@ -42,9 +42,11 @@ def main(argv: list[str] | None = None, store: Store | None = None) -> int:
             print(f'Started session {s["id"]}: "{s["topic"]}" at {fmt_time(s["started"])}')
         else:
             s = store.stop_session(ended_by="manual")
-            name = f'"{s["topic"]}"' if s["topic"] else "(auto)"
+            name = f'"{s["topic"]}"' if s["topic"] else "(no topic)"
+            # Count what the camera recorded, not the session_start/end markers.
+            n = sum(1 for e in store.events(s["id"]) if e["source"] != "session")
             print(f"Stopped session {s['id']}: {name}, {fmt_duration(s['duration_s'])}, "
-                  f"{s['event_count']} events")
+                  f"{n} events")
     except SessionError as e:
         print(f"Can't {args.command}: {e}", file=sys.stderr)
         return 1
