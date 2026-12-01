@@ -29,6 +29,9 @@ detectors:
     min_cutoff: 1.0       # One-Euro: cut-off (Hz) when still. Lower = smoother, more lag
     beta: 0.05            # One-Euro: how fast smoothing relaxes when the head moves
     d_cutoff: 1.0         # One-Euro: cut-off (Hz) for the speed estimate
+    screen:             # calibrated 2026-12-01 16:49: python -m tracker.detectors.headpose calibrate
+      yaw: [-21.2, 6.9]       # degrees, smoothed
+      pitch: [1.2, 20.6]
 
 events:
   presence:
