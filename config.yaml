@@ -26,8 +26,9 @@ detectors:
     k_yaw: 0.5            # nose depth / eye distance (average face); only scales the angles
     k_pitch: 0.45         # nose depth / eye-to-mouth height
     p0: 0.5               # nose position between eye and mouth line when looking straight
-    min_cutoff: 1.0       # One-Euro: cut-off (Hz) when still. Lower = smoother, more lag
-    beta: 0.05            # One-Euro: how fast smoothing relaxes when the head moves
+    min_cutoff: 0.3       # One-Euro: cut-off (Hz) when still. Lower = smoother, more lag
+    beta: 0.01            # One-Euro: how fast smoothing relaxes when the head moves
+                          # 0.3/0.01 replayed on session 4: yaw jitter 2.12 -> 1.73 deg, no extra delay on turns
     d_cutoff: 1.0         # One-Euro: cut-off (Hz) for the speed estimate
     screen:             # calibrated 2026-12-01 16:49: python -m tracker.detectors.headpose calibrate
       yaw: [-21.2, 6.9]       # degrees, smoothed
