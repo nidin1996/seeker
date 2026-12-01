@@ -326,33 +326,64 @@ The replayed baseline gives the same F1 and timing as the live look_away events 
 
 ---
 
-## Eye path: EAR cost and first look (Part B, eyes step 1)
+## Eye path: EAR from landmarks (Part B, eyes step 1)
 
 ```bash
 python -m tracker.main --stats     # prints "eye fps" and eye-path ms p50 / p95 every 10 s
 ```
 
-The eye path is a second thread (`EyePath` in `tracker/pipeline.py`). At `eye_fps: 15` it takes the newest camera frame and the face path's latest YuNet box, then fits Facemark LBF on the 640x480 gray frame. EAR per eye comes from LBF points 36–41 and 42–47. Signals per eye frame with a face: `ear_right`, `ear_left`, and `ear_baseline` once it is set. `fps_eye` is in the health table.
+The eye path is a second thread (`EyePath` in `tracker/pipeline.py`). At `eye_fps: 15` it takes the newest camera frame and the face path's latest YuNet box, runs a landmark model and computes EAR per eye. Signals per eye frame with a face: `ear_right`, `ear_left`, and `ear_baseline` once it is set. `fps_eye` is in the health table.
 
-### Why LBF on every eye frame
-LBF is a whole-face model, so it can't be fitted to an eye crop alone. The cheaper alternative was to run LBF on the face path for the eye corners and then measure eyelid opening from pixel brightness on the fast path. That still costs the face-path LBF, and it would be a home-made measure that glasses and lighting can break. A fresh LBF fit on each frame gives the published EAR (Soukupová & Čech 2016) with no lag from earlier frames.
+### First try: Facemark LBF (rejected)
+I first used Facemark LBF, fitted on every eye frame. It's a whole-face model, so it can't be fitted to an eye crop alone. The cheaper plan, LBF for the eye corners plus a home-made eyelid-brightness measure, would have been fragile.
 
-### Result: 2026-12-01, 5.5 min, me at the desk, no session
-| | before (face path only, baseline head pose) | with the eye path |
-|---|---|---|
-| face fps / eye fps | 10.0 / – | **10.0 / 15.0** (both held the whole run) |
-| eye path ms per frame | – | **p50 17.5, p95 26.5** (LBF 11.4 ms alone; the rest is the 640x480 copy, gray conversion and sharing the CPU with the face path) |
-| CPU (% of one core) | 44% | **~79%** (+35%, about 9% of the Pi's 4 cores) |
-| RSS | 78 MB | **196–200 MB** (+90 MB at load for LBF); +3 MB over 5 min, including a `/stream` client connecting (leak rule: ≤ 20 MB) |
-| temperature | | 41–47 °C |
-| swap | | none (`free -m`: 0 used) |
+Measured cost: 17.5 ms per eye frame (p95 26.5), ~79% of one core in total, 197 MB RSS.
 
-**First look at the EAR signal.** This was a normal run, not a protocol, so there's no ground truth yet:
-- **Open-eye baseline:** 0.313, set after 120 s of on-screen face time. Median EAR per eye was 0.30 (right) and 0.29 (left).
-- **Noise:** large. The frame-to-frame change has a median of 0.02 and a p95 of 0.07. One-second medians range from 0.22 to 0.41 (p5–p95).
-- **Dips:** 187 dips below 0.7 × baseline in 325 s (34/min, more than the 15–20 blinks/min people usually make). Most last a single frame (67 ms), so many are LBF noise, not blinks.
+**The Check failed.** In my open/closed test through the tracker, 5-second closures were hard to tell apart from the drift while my eyes were open. My closed EAR never dropped below ~0.17.
+
+### Comparison: LBF at two resolutions vs Face Mesh
+A one-off script (not committed) captured 1280x720 MJPG and ran three methods on every frame while beeps guided me: 10 s open, then 3 × (5 s closed, 15 s open). It skipped the first second after each change.
+- **LBF640:** LBF on the frame downscaled to 640 px wide (today's pixel density).
+- **LBF720:** LBF on the full 1280x720.
+- **Face Mesh:** the 468-point `face_landmark.tflite`, run by `cv2.dnn`, on a 192x192 crop 1.5× the face box.
+
+| method | open EAR p50 | closed p50 | closed/open | d-prime | AUC | open noise (frame-to-frame p95) | ms p50 |
+|---|---|---|---|---|---|---|---|
+| LBF640 | 0.318 | 0.300 | 0.94 | 0.1 | 0.55 | 0.064 | 13.1 |
+| LBF720 | 0.316 | 0.302 | 0.96 | 0.1 | 0.53 | 0.063 | 12.8 |
+| **Face Mesh** | 0.201 | 0.146 | **0.72** | **2.3** | **0.95** | **0.044** | 24.4 |
+
+How to read the columns:
+- **d-prime:** the open/closed difference measured in noise widths.
+- **AUC:** the chance that a random open frame has a higher EAR than a random closed one. 0.5 is a coin flip.
+
+What the table shows:
+- **LBF is at chance level, and resolution doesn't fix it.** LBF starts from an average face learned on photos with mostly open eyes, so it keeps drawing open eyelids. That's a bias of the model, not a lack of pixels.
+- **Face Mesh's absolute EAR is lower** because its eye points sit in different places. It doesn't matter, since thresholds are relative to the personal baseline.
+- **640x480 is enough for Face Mesh,** because the crop (~240 px) is scaled down to 192 px anyway.
+- **The eye-refined variant (`face_landmark_with_attention`) won't load in `cv2.dnn`** (unsupported operator `Landmarks2TransformMatrix`).
+
+**Decision (2026-12-01): Face Mesh.** Only the model file is used, through `cv2.dnn`. The `mediapipe` package is still not installed.
+
+### Result with Face Mesh: 2026-12-01, 5.5 min, me at the desk, no session
+| | face path only | eye path, LBF (rejected) | **eye path, Face Mesh** |
+|---|---|---|---|
+| face fps / eye fps | 10.0 / – | 10.0 / 15.0 | **10.0 / 15.0** (held the whole run) |
+| eye path ms per frame | – | p50 17.5, p95 26.5 | **p50 27.3, p95 42.6** (crop + model + EAR, next to the face path) |
+| CPU (% of one core) | 44% | ~79% | **~96%** (+52%, about 13% of the Pi's 4 cores) |
+| RSS | 78 MB | 197 MB | **127–131 MB**; +3.7 MB over 5 min with two `/stream` clients connecting (leak rule: ≤ 20 MB) |
+| temperature | | 41–47 °C | 45–52 °C |
+| swap | | none | none |
+| EAR noise while open (frame-to-frame p95) | | 0.07 | **0.04** |
+
+The open-eye baseline came out at 0.215 (Face Mesh units).
 
 ### What we learned
-- **Both rates hold** on the Pi, with flat memory and no swap. The camera's ~16.6 fps caps the eye path at 15 fps.
-- **The eye path costs more CPU than the estimate** (35% of one core, not 17%): LBF takes 17.5 ms in the running tracker against 11.4 ms alone.
-- **Single LBF frames are noisy.** blink.py (next step) must smooth EAR (`filters.py`) and require a dip to last ≥ 100 ms. The blink protocol will show whether real blinks stand out from the noise. If they don't, the fallback is the eyelid-brightness method described above.
+- **Check whether a landmark model can see the state you need** before building on it. LBF finds faces well, but it can't see closed eyes.
+- **Face Mesh costs more CPU** (+17% of one core compared with LBF). It is still within one core, and fps held. It uses 70 MB less RAM.
+- **Next (blink.py):**
+  - smooth EAR with `filters.py`;
+  - set the threshold as a fraction of the baseline;
+  - require a dip of 100–500 ms.
+
+  With d-prime 2.3 this has to be tuned on the blink protocol (`tune.py`).
