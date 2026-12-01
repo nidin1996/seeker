@@ -11,8 +11,8 @@ cd ~/seeker && source .seeker/bin/activate
 | Tool | What it answers | Status |
 |---|---|---|
 | [`camera_warmup.py`](camera_warmup.py) | How long until the camera gives a usable frame? | ✅ done |
+| [`signals.py`](signals.py) | Raw per-frame numbers + health every 10 s (see [signals results](#signalspy-per-frame-raw-values-and-health)) | ✅ done |
 | `tracker.pipeline --compare-detectors` | What do the detectors cost in fps, CPU and memory? (see [OpenCV results](#opencv-detector-cost-and-threads)) | ✅ done |
-| `signals.py` | Per-frame numeric log (confidences, angles, EAR, latency, fps, RSS, temp) | planned |
 | `labels.py` | Ground truth from hotkeys during real sessions | planned |
 | `protocol.py` | Scripted test runs that write their own ground truth | planned |
 | `metrics.py` | Precision / recall / F1, latency, false alarms per hour | planned |
@@ -127,3 +127,65 @@ By default OpenCV spreads its work (resize, colour conversion, and the YuNet net
 - **At 10 fps the speed doesn't matter:** each frame gets 100 ms, and 1 thread needs about 40 ms. So 1 thread is the optimum: same fps, a third of the CPU, and three cores left free for the gaze and object detectors.
 - **Revisit it when a detector no longer fits:** if the p95 processing time approaches `1000 / fps` ms (100 ms at 10 fps), try `--threads 2` first.
 - **Memory is the same either way** (about 78 MB) and stays flat after the first two frames.
+
+---
+
+## signals.py: per-frame raw values and health
+
+```bash
+python -m analytics.signals --benchmark --duration 600   # signals off vs on, ~22 min, camera must be free
+```
+
+### What it logs
+Numbers only, in `data/seeker.db` (never images):
+
+| table | row | written |
+|---|---|---|
+| `signals(ts, session_id, detector, name, value, latency_ms)` | presence: `confidence` (0 when no face) and `face_h_px` (NULL when no face), per processed frame | buffered in RAM, one transaction every 5 s |
+| `health(ts, session_id, fps_face, fps_eye, dropped, rss_mb, cpu_pct, temp_c)` | one row | every 10 s |
+
+- **`ts`:** the frame's capture time (wall clock).
+- **`latency_ms`:** time from capture to the detector's result.
+- **`fps_eye`:** NULL until the eye path exists.
+- **Retention:** rows older than 14 days are deleted at start-up and hourly.
+- **Memory cap:** the in-RAM buffer is capped at 20,000 rows; if the database is stuck, the oldest rows are dropped and counted.
+- **Config:** `analytics.signals` in `config.yaml` (`enabled: false` switches it off).
+
+### What the benchmark measures
+It runs the real `Tracker` (camera, presence at 10 fps, events) without the API, twice, each in a fresh process with a temporary database in `data/` that is deleted afterwards:
+- once with signals off, once with them on;
+- after a 60 s warm-up, it samples RSS every 5 s and CPU over the whole run;
+- it then counts rows and measures the database size, with the WAL folded in.
+
+### Latest results
+2026-12-01, Raspberry Pi 4, YuNet presence, `opencv_threads: 1`, 10 fps, 600 s each (+60 s warm-up):
+
+| | signals off | signals on | cost |
+|---|---|---|---|
+| CPU % of one core | 43.6 | 43.9 | **+0.3** |
+| RSS after warm-up → end | 80.9 → 81.1 MB | 81.5 → 81.5 MB | **+0.4 MB**, no growth over 10 min |
+| frames processed | 6,600 | 6,601 | no fps loss |
+| rows dropped from the buffer | – | 0 | |
+| temperature after the run | | 49.7 °C | |
+
+**Disk growth** (scaled by the full 660 s run, since rows are also written during warm-up):
+
+| | per hour | per row |
+|---|---|---|
+| signal rows | 72,000 (10 fps × 2 values × 3,600 s) | |
+| health rows | 360 | |
+| database growth | **4.8 MB** | about 66 bytes (row + `ts` index) |
+
+**Steady-state size with 14-day retention:**
+
+| tracker running | size |
+|---|---|
+| 8 h/day | about **540 MB** |
+| 24 h/day | about **1.6 GB** |
+
+### What we learned
+- **Logging is almost free at runtime:** +0.3% of a core and +0.4 MB. Collecting a frame's numbers in the pipeline thread is just two tuples, and the disk write happens once every 5 s in another thread.
+- **Memory stayed flat** over 10 minutes (+0.0 MB), and no rows were dropped.
+- **Disk is the real cost:** 66 bytes per row is mostly the repeated `detector`/`name` text and the `ts` index. Each new detector adds its values per frame on top. The 14-day retention keeps the total bounded.
+- **The tracker logs even when nobody is at the desk,** at 2 rows per frame. If it runs all day (Part D: run on boot), that's the 1.6 GB case.
+- **Benchmark bug, found and fixed:** the first version scaled "per hour" by the 600 s measurement only, while rows were also written during the 60 s warm-up, so it reported about 10% too much (79,212 rows/h and 5.3 MB/h). It now uses the whole run time.
