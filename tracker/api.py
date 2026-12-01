@@ -67,7 +67,7 @@ def install_shutdown_hook(event: threading.Event) -> None:
             pass  # not in the main thread (e.g. tests): nothing to hook
 
 
-GREEN, GREY, ORANGE = (0, 200, 0), (160, 160, 160), (0, 160, 255)
+GREEN, GREY, ORANGE, RED = (0, 200, 0), (160, 160, 160), (0, 160, 255), (40, 40, 230)
 
 
 def draw_overlay(img: np.ndarray, results: dict) -> None:
@@ -89,9 +89,12 @@ def draw_overlay(img: np.ndarray, results: dict) -> None:
         length = 60  # px for a 90° turn
         end = (int(nx + length * math.sin(math.radians(h["yaw"]))),
                int(ny + length * math.sin(math.radians(h["pitch"]))))
-        cv2.line(img, (int(nx), int(ny)), end, ORANGE, 2, cv2.LINE_AA)
-        cv2.putText(img, f"yaw {h['yaw']:+.0f}  pitch {h['pitch']:+.0f}  roll {h['roll']:+.0f}",
-                    (6, img.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.4, ORANGE, 1, cv2.LINE_AA)
+        away = h.get("away")
+        color = RED if away else ORANGE
+        cv2.line(img, (int(nx), int(ny)), end, color, 2, cv2.LINE_AA)
+        text = f"yaw {h['yaw']:+.0f}  pitch {h['pitch']:+.0f}  roll {h['roll']:+.0f}"
+        cv2.putText(img, text + ("  OFF SCREEN" if away else ""), (6, img.shape[0] - 8),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
 
 
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:
