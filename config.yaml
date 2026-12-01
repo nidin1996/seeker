@@ -10,6 +10,10 @@ pipeline:
   #   4 threads: 25.7 ms,           96.7%  (OpenCV default)
   # Raise it only if a detector no longer fits 1000/fps ms. Details: analytics/README.md
   opencv_threads: 1
+  # Fast eye path (own thread): EAR for blinks, which last 100-400 ms and need >= 15 fps.
+  # The camera delivers ~16.6 fps in YUYV 640x480 (auto-exposure lowers its frame rate in
+  # dim light), so 15 is the most this camera gives today. Part C measures the real limits.
+  eye_fps: 15
 
 stream:
   fps: 5            # MJPEG debug view only; half the pipeline rate saves CPU
@@ -40,6 +44,13 @@ detectors:
     screen_full:         # calibrated 2026-12-01 17:51: python -m tracker.detectors.headpose calibrate
       yaw: [-33.0, 36.5]       # degrees, smoothed
       pitch: [-16.9, 4.8]
+
+  eyes:
+    enabled: true         # needs presence (uses YuNet's face box); runs on the eye path
+    lbf_model: models/lbfmodel.yaml   # Facemark LBF 68 points, fitted on every eye frame (~11 ms)
+    baseline_s: 120       # open-eye EAR = median over the first 120 s of on-screen face time
+                          # after start and after each session start
+    max_box_age_s: 0.5    # use the face path's box only if it is at most this old
 
 events:
   presence:
