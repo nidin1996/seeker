@@ -292,3 +292,19 @@ def test_split_detectors_and_eyes_need_presence():
     assert split_detectors([face, eyes]) == ([face], [eyes])
     with pytest.raises(ValueError, match="presence"):
         load_detectors({"eyes": {"enabled": True, "facemark": object()}}, (W, H))
+
+
+def test_blink_runs_on_the_eye_path_after_eyes_and_needs_eyes():
+    from tracker.pipeline import split_detectors
+    loaded = load_detectors({"blink": {"enabled": True}, "eyes": {"enabled": True, "net": FakeNet()},
+                             "presence": {"enabled": True}}, (320, 240))
+    face, eye = split_detectors(loaded)
+    assert [d.name for d in face] == ["presence"] and [d.name for d in eye] == ["eyes", "blink"]
+    with pytest.raises(ValueError, match="eyes"):
+        load_detectors({"blink": {"enabled": True}}, (W, H))
+
+
+class FakeNet:
+    """Minimal stand-in for the Face Mesh net, so load_detectors needs no model file."""
+    def getUnconnectedOutLayersNames(self):
+        return ("a", "b")
