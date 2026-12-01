@@ -22,7 +22,11 @@ detectors:
     min_confidence: 0.6   # recall first; the 3 s debounce in events.py filters short false hits
     nms_threshold: 0.3    # merge overlapping boxes (IoU > 0.3) into one face
   headpose:
-    enabled: true         # baseline: angles from YuNet's 5 points (needs presence), no extra model
+    enabled: true         # needs presence (uses YuNet's box and 5 points)
+    method: baseline      # baseline (YuNet 5 points) | full (LBF 68 points + solvePnP) | both (compare)
+    events_from: baseline # with method both: which method's angles drive look_away
+    landmarks_every_n: 2  # full: run LBF (11 ms) on every Nth face frame, reuse the pose in between
+    lbf_model: models/lbfmodel.yaml   # full: bash scripts/get_models.sh
     k_yaw: 0.5            # nose depth / eye distance (average face); only scales the angles
     k_pitch: 0.45         # nose depth / eye-to-mouth height
     p0: 0.5               # nose position between eye and mouth line when looking straight
