@@ -141,7 +141,7 @@ Numbers only, in `data/seeker.db` (never images):
 
 | table | row | written |
 |---|---|---|
-| `signals(ts, session_id, detector, name, value, latency_ms)` | presence: `confidence` (0 when no face) and `face_h_px` (NULL when no face), per processed frame | buffered in RAM, one transaction every 5 s |
+| `signals(ts, session_id, detector, name, value, latency_ms)` | per processed frame **with a face present** (since 2026-12-01; no face = no rows): presence `confidence`, `face_h_px`; headpose `yaw_raw`, `pitch_raw`, `roll_raw`, `yaw`, `pitch`, `roll` (degrees, smoothed = One-Euro) | buffered in RAM, one transaction every 5 s |
 | `health(ts, session_id, fps_face, fps_eye, dropped, rss_mb, cpu_pct, temp_c)` | one row | every 10 s |
 
 - **`ts`:** the frame's capture time (wall clock).
@@ -187,7 +187,7 @@ It runs the real `Tracker` (camera, presence at 10 fps, events) without the API,
 - **Logging is almost free at runtime:** +0.3% of a core and +0.4 MB. Collecting a frame's numbers in the pipeline thread is just two tuples, and the disk write happens once every 5 s in another thread.
 - **Memory stayed flat** over 10 minutes (+0.0 MB), and no rows were dropped.
 - **Disk is the real cost:** 66 bytes per row is mostly the repeated `detector`/`name` text and the `ts` index. Each new detector adds its values per frame on top. The 14-day retention keeps the total bounded.
-- **The tracker logs even when nobody is at the desk,** at 2 rows per frame. If it runs all day (Part D: run on boot), that's the 1.6 GB case.
+- **The tracker logged even when nobody was at the desk,** at 2 rows per frame; running all day would have been the 1.6 GB case. **Since 2026-12-01 signals are only logged while a face is present**, which also keeps the headpose angles (8 rows per frame in total, about 19 MB per hour at the desk) affordable. The benchmark numbers above are from before that change.
 - **Benchmark bug, found and fixed:** the first version scaled "per hour" by the 600 s measurement only, while rows were also written during the 60 s warm-up, so it reported about 10% too much (79,212 rows/h and 5.3 MB/h). It now uses the whole run time.
 
 ---
