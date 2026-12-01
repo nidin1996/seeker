@@ -34,9 +34,12 @@ detectors:
     beta: 0.01            # One-Euro: how fast smoothing relaxes when the head moves
                           # 0.3/0.01 replayed on session 4: yaw jitter 2.12 -> 1.73 deg, no extra delay on turns
     d_cutoff: 1.0         # One-Euro: cut-off (Hz) for the speed estimate
-    screen:             # calibrated 2026-12-01 16:49: python -m tracker.detectors.headpose calibrate
-      yaw: [-21.2, 6.9]       # degrees, smoothed
-      pitch: [1.2, 20.6]
+    screen:              # calibrated 2026-12-01 17:51: python -m tracker.detectors.headpose calibrate
+      yaw: [-18.4, 17.0]       # degrees, smoothed
+      pitch: [1.1, 22.1]
+    screen_full:         # calibrated 2026-12-01 17:51: python -m tracker.detectors.headpose calibrate
+      yaw: [-33.0, 36.5]       # degrees, smoothed
+      pitch: [-16.9, 4.8]
 
 events:
   presence:
