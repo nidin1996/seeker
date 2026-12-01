@@ -43,7 +43,7 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 - Venv **`.seeker`** at `~/seeker/.seeker`: `source ~/seeker/.seeker/bin/activate`. If missing, run `which python` / ask me; don't create a new venv.
 - Install with `pip` inside the venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (contrib provides `cv2.face` for Facemark LBF). Never add `opencv-python` or `opencv-python-headless`: they share the `cv2/` folder and break each other.
 - **MediaPipe is not used** (doesn't run on this Pi). Don't suggest or install it.
-- Models live in `models/` (gitignored). **Today:** `python -m models.download` downloads them (pinned URL + SHA256). **Planned (Part C):** `models/README.md` listing file, source URL, size, SHA256 and measured RSS cost, and `scripts/get_models.sh`.
+- Models live in `models/` (gitignored); `models/README.md` lists file, source URL, size, SHA256 and measured RSS cost; `bash scripts/get_models.sh` (= `python -m models.download`) downloads them, pinned and checked.
 - No monitor on the Pi: never `cv2.imshow` or GUI windows. Debug views go through the MJPEG stream (`http://localhost:8000/stream` via VS Code port forwarding).
 - **Cross-platform code (planned for Part C; today the camera code is `tracker/capture.py`):** camera access goes through `tracker/camera/` only. Linux uses V4L2 (`cv2.CAP_V4L2`, `v4l2-ctl`), macOS uses AVFoundation (`cv2.CAP_AVFOUNDATION`). No Pi-only calls outside `tracker/platform.py` (e.g. `vcgencmd` for temperature, with a fallback when it doesn't exist).
 - Don't run `sudo` or apt installs without asking me first.
@@ -72,7 +72,7 @@ Baseline: about 5.8 GB available at idle, 2 GB swap unused; base imports about 9
 | detector | method | signals logged | events | status |
 |---|---|---|---|---|
 | `presence.py` | YuNet (`cv2.FaceDetectorYN`): box, confidence, 5 points | confidence, face height px | `present`, `absent` | done |
-| `headpose.py` | **baseline (done; look_away F1 1.0, yaw jitter 1.73° after One-Euro tuning, 20 µs/frame):** geometry of YuNet's 5 points → yaw, roll, rough pitch (exact per axis; yaw off by up to ~8° when also nodding). **full:** Facemark LBF 68 points + `cv2.solvePnP` → yaw, pitch, roll. Smoothed with a One-Euro filter. Study decides which is used. | yaw, pitch, roll, method | `look_away` | |
+| `headpose.py` | **baseline (done; look_away F1 1.0, yaw jitter 1.73° after One-Euro tuning, 20 µs/frame):** geometry of YuNet's 5 points → yaw, roll, rough pitch (exact per axis; yaw off by up to ~8° when also nodding). **full (built):** Facemark LBF 68 points on the 640x480 gray frame every `landmarks_every_n` face frames + `cv2.solvePnP` (6-point generic 3D face) → yaw, pitch, roll; exact for combined turns on synthetic faces; +74 MB RSS, +6.7% CPU. `method: baseline | full | both`. Smoothed with a One-Euro filter. Study decides which is used. | yaw, pitch, roll, method | `look_away` | |
 | `eyes.py` | eye regions from the latest landmarks; eye aspect ratio (EAR) per eye at `eye_fps`; per-person open-eye baseline (auto-calibrated in the first minutes of each session) | EAR left/right, EAR baseline | – | |
 | `blink.py` | a blink = EAR drops below `baseline × k` and recovers within 100–500 ms | blink duration ms | `blink` | |
 | `drowsy.py` | PERCLOS (% of time eyes ≥ 80% closed over 60 s) + long closures (> 500 ms) | PERCLOS, closure ms | `drowsy` | |
@@ -155,7 +155,7 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
   .seeker/                 # venv (don't touch)
   models/                  # model files (gitignored) + README.md
   profiles/                # pipeline profiles per host + camera (yaml, committed)   [planned, Part C]
-  scripts/get_models.sh    # [planned, Part C]; today: python -m models.download
+  scripts/get_models.sh    # downloads models (python -m models.download)
   tracker/
     camera/
       discover.py          # list cameras + supported modes, camera_id (V4L2 / AVFoundation)
@@ -184,7 +184,7 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 
 ## Commands
 - Activate: `source ~/seeker/.seeker/bin/activate`
-- Models: `python -m models.download` (later `bash scripts/get_models.sh`)
+- Models: `bash scripts/get_models.sh`
 - Tracker: `python -m tracker.main` (`--stats` for fps/RSS/CPU)
 - API (same process as the tracker): `python -m tracker.main`, or `uvicorn tracker.api:app --host 127.0.0.1 --port 8000`
 - Sessions: `python -m tracker.sessions start <topic>` / `python -m tracker.sessions stop`
