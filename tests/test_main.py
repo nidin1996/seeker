@@ -223,3 +223,46 @@ def test_look_away_uses_the_events_methods_own_range(tmp_path):
     feed_head(tr, clock, 0.0, 5.0, yaw=0)
     feed_head(tr, clock, 5.0, 12.0, yaw=45)            # outside screen_full -> look_away
     assert [e for e in look_aways(store)] == [(1_000_005.0, None)]
+
+
+# --- eye path -----------------------------------------------------------------------------
+class FakeEyes:
+    name = "eyes"
+
+    def __init__(self):
+        self.frames, self.resets = 0, 0
+
+    def process(self, frame, ts, ctx=None):
+        self.frames += 1
+        assert frame.shape == (480, 640, 3) and ctx["face_box"]
+        return {"ok": True, "ear": 0.3}
+
+    def reset_baseline(self):
+        self.resets += 1
+
+
+def test_eyes_run_on_their_own_thread_and_stop_cleanly(tmp_path):
+    eyes = FakeEyes()
+    cfg = {**CFG, "pipeline": {**CFG["pipeline"], "eye_fps": 200}}
+    tr = Tracker(cfg, camera_factory=FakeCamera, detectors=[AlwaysFace(), eyes],
+                 store=Store(tmp_path / "t.db"), log=lambda *_: None).start()
+    deadline = time.monotonic() + 2
+    while eyes.frames < 20 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    tr.stop()
+    assert eyes.frames >= 20
+    assert [d.name for d in tr.pipeline.detectors] == ["presence"]   # not on the face path
+    assert tr.eye_path._thread is None and tr.stats()["eyes"]["face_frames"] >= 20
+
+
+def test_new_session_resets_the_open_eye_baseline(tmp_path):
+    tr, store, clock, _ = make(tmp_path)
+    eyes = FakeEyes()
+    tr.eye_path = type("P", (), {"detectors": [eyes]})()           # only the detector list matters
+    feed(tr, clock, 0.0, 4.0, True)
+    assert eyes.resets == 0
+    store.start_session("reading", ts=1_000_004.0)
+    feed(tr, clock, 4.0, 6.5, True)
+    assert eyes.resets == 1
+    feed(tr, clock, 6.5, 10.0, True)                                # same session: no reset
+    assert eyes.resets == 1

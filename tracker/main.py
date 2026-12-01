@@ -19,7 +19,8 @@ from analytics import signals as signals_mod
 from tracker.capture import Camera, cpu_temp_c
 from tracker.detectors.headpose import outside_screen, screen_for
 from tracker.events import look_away_debouncer, presence_debouncer
-from tracker.pipeline import Pipeline, apply_opencv_threads, load_config, load_detectors
+from tracker.pipeline import (EyePath, Pipeline, apply_opencv_threads, load_config, load_detectors,
+                              split_detectors)
 from tracker.store import Store
 
 RSS_WARN_MB = 512  # CLAUDE.md: tracker target RSS
@@ -50,7 +51,7 @@ class Tracker:
         self.look_away = look_away_debouncer(self.cfg.get("events", {}).get("look_away")) \
             if self.screen else None
         self._open_away = None           # (event id, monotonic start) of an unfinished look_away
-        self.camera = self.pipeline = None
+        self.camera = self.pipeline = self.eye_path = None
         self.signals = None              # analytics.signals.SignalLogger when enabled
         self.frames = 0
         self.events_written = 0
@@ -80,12 +81,21 @@ class Tracker:
         if self.signals:
             on_result.append(self.signals.log_result)
             self.signals.start()
-        self.pipeline = Pipeline(self.camera, *size, detectors=self._detectors,
-                                 on_result=on_result)
+        face_dets, eye_dets = split_detectors(self._detectors)
+        self.pipeline = Pipeline(self.camera, *size, detectors=face_dets, on_result=on_result)
+        if eye_dets:
+            # Fast path in its own thread (blinks need >= 15 fps). The face path starts
+            # first so the eye path has a face box to work with.
+            self.eye_path = EyePath(self.camera, self.pipeline, eye_dets,
+                                    on_result=[self.signals.log_result] if self.signals else [])
         self.pipeline.start(pcfg.get("fps", 10))
+        if self.eye_path is not None:
+            self.eye_path.start(pcfg.get("eye_fps", 15))
         return self
 
     def stop(self) -> None:
+        if self.eye_path is not None:
+            self.eye_path.stop()
         if self.pipeline is not None:
             self.pipeline.stop()
         if self.signals is not None:
@@ -109,9 +119,17 @@ class Tracker:
             new_id = s["id"] if s else None
             if new_id is not None and new_id != self._session_id:
                 self._snapshot(s)
+                self._reset_eye_baseline()
             self._session_id = new_id
             self._session_checked = now
         return self._session_id
+
+    def _reset_eye_baseline(self) -> None:
+        """Each session calibrates its own open-eye EAR (first 120 s of face time):
+        lighting, glasses and chair position change between sessions."""
+        for d in (self.eye_path.detectors if self.eye_path else ()):
+            if hasattr(d, "reset_baseline"):
+                d.reset_baseline()
 
     def _snapshot(self, session: dict) -> None:
         state = self.debouncer.state  # None = camera hasn't confirmed a state yet
@@ -175,6 +193,7 @@ class Tracker:
         out["dropped"] = self.camera.stats()["dropped"] if self.camera else 0
         out["session"] = self._session_id
         out["signal_rows"] = self.signals.rows_written if self.signals else None
+        out["eyes"] = self.eye_path.stats() if self.eye_path else None
         return out
 
 
@@ -182,7 +201,7 @@ def stats_loop(get_tracker, stop: threading.Event, interval: float = 10.0) -> No
     """--stats: print fps, RSS, CPU and temperature every `interval` seconds."""
     proc = psutil.Process()
     proc.cpu_percent(None)
-    last_frames, last_dropped, last_t = 0, 0, time.monotonic()
+    last_frames, last_dropped, last_eye, last_t = 0, 0, 0, time.monotonic()
     while not stop.wait(interval):
         tracker = get_tracker()
         if tracker is None:
@@ -199,6 +218,13 @@ def stats_loop(get_tracker, stop: threading.Event, interval: float = 10.0) -> No
               f"state {s['state']}  events {s['events']}  session {s['session'] or '-'}  "
               f"signal rows {s['signal_rows'] if s['signal_rows'] is not None else 'off'}{warn}",
               flush=True)
+        eyes = s.get("eyes")
+        if eyes:
+            ms = (f"{eyes['ms_p50']:.1f} / {eyes['ms_p95']:.1f} ms"
+                  if eyes["ms_p50"] is not None else "no face yet")
+            print(f"[stats] eye fps {(eyes['frames'] - last_eye) / (now - last_t):4.1f}  "
+                  f"eye path p50 / p95 {ms}", flush=True)
+            last_eye = eyes["frames"]
         last_frames, last_dropped, last_t = s["frames"], s["dropped"], now
 
 
