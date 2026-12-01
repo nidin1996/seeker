@@ -86,8 +86,10 @@ class Tracker:
         if eye_dets:
             # Fast path in its own thread (blinks need >= 15 fps). The face path starts
             # first so the eye path has a face box to work with.
+            ecfg = self.cfg.get("detectors", {}).get("eyes", {})
             self.eye_path = EyePath(self.camera, self.pipeline, eye_dets,
-                                    on_result=[self.signals.log_result] if self.signals else [])
+                                    on_result=[self.signals.log_result] if self.signals else [],
+                                    max_box_age_s=ecfg.get("max_box_age_s", 0.5))
         self.pipeline.start(pcfg.get("fps", 10))
         if self.eye_path is not None:
             self.eye_path.start(pcfg.get("eye_fps", 15))
