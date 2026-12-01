@@ -23,7 +23,7 @@ detectors:
     nms_threshold: 0.3    # merge overlapping boxes (IoU > 0.3) into one face
   headpose:
     enabled: true         # needs presence (uses YuNet's box and 5 points)
-    method: baseline      # baseline (YuNet 5 points) | full (LBF 68 points + solvePnP) | both (compare)
+    method: both          # baseline (YuNet 5 points) | full (LBF 68 points + solvePnP) | both (compare)
     events_from: baseline # with method both: which method's angles drive look_away
     landmarks_every_n: 2  # full: run LBF (11 ms) on every Nth face frame, reuse the pose in between
     lbf_model: models/lbfmodel.yaml   # full: bash scripts/get_models.sh
