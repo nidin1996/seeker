@@ -56,11 +56,27 @@ def test_two_rows_per_frame_with_wall_time_and_latency(tmp_path):
     assert r[0]["session_id"] == 7
 
 
-def test_no_face_logs_zero_confidence_and_null_height(tmp_path):
+def test_no_face_logs_nothing_but_counts_the_frame(tmp_path):
+    """Decided 2026-12-01: signals only while a face is present."""
     log, clock, _ = make(tmp_path)
     log.log_result(result(100.0, present=False))
+    assert log.flush() == 0 and log.frames == 1
+
+
+def test_headpose_angles_logged_raw_and_smoothed(tmp_path):
+    log, clock, _ = make(tmp_path)
+    r = result(100.0)
+    r["results"]["headpose"] = {"ok": True, "yaw_raw": 12.0, "pitch_raw": -3.0, "roll_raw": 1.5,
+                                "yaw": 10.0, "pitch": -2.5, "roll": 1.0, "ms": 0.02}
+    log.log_result(r)
     log.flush()
-    assert [(x["name"], x["value"]) for x in rows(log)] == [("confidence", 0.0), ("face_h_px", None)]
+    got = {(x["detector"], x["name"]): x["value"] for x in rows(log)}
+    assert got[("headpose", "yaw_raw")] == 12.0 and got[("headpose", "yaw")] == 10.0
+    assert len(got) == 2 + 6
+    r2 = result(100.1)
+    r2["results"]["headpose"] = {"ok": False, "ms": 0.01}      # no usable points: no angle rows
+    log.log_result(r2)
+    assert log.flush() == 2
 
 
 def test_unknown_detectors_are_ignored(tmp_path):
@@ -210,7 +226,7 @@ def test_tracker_feeds_the_logger(tmp_path):
     class Face:
         name = "presence"
 
-        def process(self, frame, ts):
+        def process(self, frame, ts, ctx=None):
             return {"present": True, "confidence": 0.8, "faces": 1, "box": (1, 2, 3, 40), "ms": 1.0}
 
     cfg = {"pipeline": {"width": 32, "height": 24, "fps": 200},

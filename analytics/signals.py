@@ -9,6 +9,8 @@ Tables (in the same SQLite file as sessions/events):
   signals(ts, session_id, detector, name, value, latency_ms)   one row per value per frame
   health(ts, session_id, fps_face, fps_eye, dropped, rss_mb, cpu_pct, temp_c)   every 10 s
 
+Rows are written only while a face is present (no face = nothing to measure).
+
 Memory and disk rules (CLAUDE.md):
 - Rows are buffered in RAM and written in ONE transaction every 5 s, by a background
   thread, so the pipeline thread never waits for the disk.
@@ -70,7 +72,13 @@ def _presence(r: dict) -> list[tuple[str, float | None]]:
             ("face_h_px", float(box[3]) if box else None)]
 
 
-EXTRACTORS = {"presence": _presence}
+def _headpose(r: dict) -> list[tuple[str, float | None]]:
+    if not r.get("ok"):
+        return []
+    return [(n, float(r[n])) for n in ("yaw_raw", "pitch_raw", "roll_raw", "yaw", "pitch", "roll")]
+
+
+EXTRACTORS = {"presence": _presence, "headpose": _headpose}
 
 
 def _temp_c() -> float | None:
@@ -124,7 +132,12 @@ class SignalLogger:
         latency = round((now_mono - ts_mono) * 1000, 2)
         sid = self.session_id()
         rows = []
-        for det, r in result["results"].items():
+        presence = result["results"].get("presence")
+        # Log only while a face is present (decided 2026-12-01): no face = nothing to
+        # measure, and it keeps the database small when nobody is at the desk.
+        # Frames are still counted, so health fps stays correct.
+        face = presence is None or presence.get("present", False)
+        for det, r in (result["results"].items() if face else ()):
             extract = EXTRACTORS.get(det)
             if extract:
                 rows += [(wall_ts, sid, det, name, val, latency) for name, val in extract(r)]
