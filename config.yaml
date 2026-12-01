@@ -35,3 +35,11 @@ store:
 api:
   host: 127.0.0.1   # localhost only: the Pi itself and the VS Code/SSH tunnel (see CLAUDE.md Sessions)
   port: 8000
+
+analytics:
+  signals:
+    enabled: true          # per-frame raw values + health stats (numbers only), see analytics/signals.py
+    flush_every_s: 5       # batch-write interval: one transaction per 5 s, never per frame
+    health_every_s: 10
+    retention_days: 14     # older signals/health rows are deleted (hourly)
+    max_buffer_rows: 20000 # RAM cap (~2 MB); oldest rows dropped and counted if the DB is stuck
