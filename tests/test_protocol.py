@@ -242,3 +242,12 @@ def test_bad_beep_steps_give_clear_errors(tmp_path, step, message):
     f.write_text(f"name: bad\nsteps:\n  - {step}\n")
     with pytest.raises(ProtocolError, match=message):
         load_protocol(str(f))
+
+
+def test_blink_yaml_loads():
+    p = load_protocol("blink")
+    assert p.name == "blink" and p.grace_s == 0.8
+    beep_steps = [s for s in p.steps if s.beep_offsets]
+    assert len(beep_steps) == 1 and beep_steps[0].beep_label == "blink"
+    assert len(beep_steps[0].beep_offsets) == 30                   # CLAUDE.md: 30 beeps
+    assert 31 * 2 <= beep_steps[0].duration_s <= 31 * 5            # random 2-5 s gaps

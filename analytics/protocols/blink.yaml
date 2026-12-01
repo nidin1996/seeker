@@ -1,0 +1,12 @@
+# Blink protocol: ground truth for blink.py (recall, precision, blink-rate error).
+# Each beep in step 2 is labelled as an instant "blink" (the beep's time). Your blink
+# follows ~0.2-0.6 s later: grace_s covers that reaction time when scoring.
+# Blinks between beeps can't be known to the protocol and count as false alarms, so
+# try to keep your eyes open between beeps (the gaps are only 2-5 s).
+name: blink
+description: Blink once at each of 30 beeps (random 2-5 s apart); keep your eyes open in between.
+prepare_s: 10
+grace_s: 0.8    # reaction time to a beep; a blink counts from -0.3 s to +1.1 s around its beep
+steps:
+  - {say: "Look at the screen and blink normally",                              label: present, duration_s: 15}
+  - {say: "Blink ONCE at each beep. Keep your eyes open between beeps.", label: present, beeps: 30, gap_s: [2, 5], beep_label: blink}
