@@ -235,3 +235,55 @@ Cost: 10.0 fps (min 9.9), CPU 44.3% of one core, RSS 113 MB flat, max 47.2 °C.
   - **Absent latency is long by design:** the 10 s rule makes `absent` latency about 15 s.
 - **One run is a small sample (4 expected events),** so a single late event moves F1 from 1.0 to 0.75. The Definition of done (presence F1 ≥ 0.95) needs more runs.
 - **Options for later:** `tune.py` can replay these signals with other tolerances. A protocol that announces each change in advance would also shrink the offsets.
+
+---
+
+## look_away score: head pose (baseline) + jitter
+
+```bash
+python -m tracker.detectors.headpose calibrate      # once: the screen range
+python -m analytics.protocol look_away              # ~2.5 min
+python -m analytics.report
+```
+`look_away` is expected after ≥ 5 s with the head off screen; `present` and `still` count as on screen. The 3 s glance must not fire. Jitter is the standard deviation of each angle during the 20 s `still` step, around its mean, with the first 3 s skipped.
+
+### Latest result: look_away, first run
+2026-12-01, session 4, baseline head pose (YuNet 5 points), One-Euro `min_cutoff 1.0, beta 0.05`, screen range yaw −21.2…+6.9°, pitch 1.2…20.6°:
+
+| | TP | FP | FN | F1 | offset median | latency median / p95 | false alarms / h |
+|---|---|---|---|---|---|---|---|
+| `look_away` | 3 | 0 | 0 | **1.00** | 2.2 s | 7.2 s / 8.1 s | 0 |
+
+The 3 s glance correctly produced no event.
+
+| stored duration vs label (10 s each) | stored | why |
+|---|---|---|
+| left (yaw +45…+60°) | 8.0 s | starts ~2 s after the prompt (turning the head) |
+| lap (pitch up to +21…+30°) | 6.6 s | pitch only just exceeded the screen's 20.6° upper limit |
+| right (yaw −23…−43°) | **23.6 s** | during "back to the screen" yaw stayed at −20…−32°, just past the −21.2° limit, for 15 s |
+
+**Jitter while still (std, degrees):**
+
+| | raw | smoothed |
+|---|---|---|
+| yaw | 2.55 | **2.12** (target ≤ 2) |
+| pitch | 1.35 | 1.04 |
+| roll | 0.84 | 0.68 |
+
+Cost: 10.0 fps, CPU 44.9% of one core, RSS 113 MB flat (+0.2 MB), max 47.2 °C. Head pose itself costs 20 µs per frame.
+
+### What we learned
+- **Sign:** turning to *my* left gives **positive** yaw with this camera.
+- **YuNet keeps the face at large turns:** ±45–76° were tracked without losing the face, so look_away works for clear turns.
+- **The calibrated range is narrow on the right:** the 23.6 s look_away happened because "back to the screen" after the right turn rested at about −25°, which is probably the right edge of the screen (the terminal), just outside the range. Options: recalibrate turning fully to the screen's right edge, or widen the margin from 5° to about 10°.
+- **Looking at the lap only just crosses the pitch limit:** pitch is the rough angle, and the screen's bottom edge is already at about 15°. The full method (`solvePnP`, step 2) should separate these better.
+- **One-Euro, replayed on this run's raw yaw (no new recording needed):**
+
+  | min_cutoff | beta | jitter yaw | extra delay crossing 30° |
+  |---|---|---|---|
+  | 1.0 | 0.05 | 2.12° | 200 ms (current) |
+  | **0.3** | **0.01** | **1.73°** | **200 ms** |
+  | 0.2 | 0.01 | 1.66° | 250 ms |
+  | 0.3 | 0 | 1.48° | 950 ms (plain low-pass: too slow) |
+
+  `min_cutoff 0.3, beta 0.01` meets the 2° target without extra delay on real turns. Suggested, not applied yet (CLAUDE.md: tuning never writes config without OK).
