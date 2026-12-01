@@ -1,0 +1,67 @@
+"""Tests for analytics/report.py: SVG timeline, HTML file and history.csv, in a temp folder."""
+
+import csv
+import re
+
+from analytics.metrics import SessionData, score_presence
+from analytics.report import HISTORY_FIELDS, render_html, thin, timeline_svg, write_report
+
+
+def data(n_signal=300):
+    labels = [("present", 1000, 1060), ("absent", 1060, 1090), ("present", 1090, 1120)]
+    signal = [(1000 + i * 0.1, 0.9 if not 1062 <= 1000 + i * 0.1 < 1090 else 0.0) for i in range(n_signal)]
+    return SessionData(session={"id": 7, "started": 990.0, "ended": 1130.0, "topic": "protocol: presence"},
+                       run={"grace_s": 3.0, "protocol": "presence", "status": "completed"},
+                       labels=labels, detected=[(1064.0, "absent"), (1150.0, "absent")],
+                       snapshot=[(990.0, "present")], signal=signal,
+                       health=[{"fps_face": 10.0, "cpu_pct": 44.0, "rss_mb": 110.0, "temp_c": 46.0, "dropped": 66}])
+
+
+def test_thin_keeps_minimum_of_each_bucket():
+    pts = [(i, 1.0) for i in range(10_000)]
+    pts[5_003] = (5_003, 0.0)                       # one short drop
+    out = thin(pts, 100)
+    assert len(out) == 100 and min(v for _, v in out) == 0.0
+    assert thin(pts[:50], 100) == pts[:50]
+
+
+def test_svg_has_labels_signal_and_markers():
+    d = data()
+    s = score_presence(d)
+    svg = timeline_svg(d, s)
+    assert svg.count('<rect class="lab-') == 3
+    assert svg.count("<polyline") == 1
+    # matched: absent (1 expected + 1 detected); missed: present (expected at 1090, never detected);
+    # false alarms: none inside the labelled window (1150 is outside); snapshot: 1
+    assert svg.count('class="mk-ok"') == 2
+    assert svg.count('class="mk-bad"') == 1
+    assert svg.count('class="mk-snap"') == 1
+    assert "MISSED present" in svg
+
+
+def test_svg_signal_is_thinned():
+    svg = timeline_svg(data(n_signal=1200), score_presence(data(n_signal=1200)))
+    pts = re.search(r'points="([^"]+)"', svg).group(1).split()
+    assert len(pts) == 1200                          # under the cap: unchanged
+    big = data(n_signal=5000)
+    pts = re.search(r'points="([^"]+)"', timeline_svg(big, score_presence(big))).group(1).split()
+    assert len(pts) == 2000
+
+
+def test_html_is_self_contained():
+    page = render_html(data(), score_presence(data()))
+    assert page.startswith("<!doctype html>") and "<svg" in page
+    assert "<script" not in page and "http" not in page.replace("http-equiv", "")
+    assert "prefers-color-scheme: dark" in page
+
+
+def test_write_report_and_history(tmp_path):
+    d = data()
+    p1 = write_report(d, score_presence(d), tmp_path)
+    p2 = write_report(d, score_presence(d), tmp_path)
+    assert p1.name == "1970-01-01_7_presence.html" and p1.exists() and p1 == p2
+    rows = list(csv.DictReader(open(tmp_path / "history.csv")))
+    assert len(rows) == 2                            # header written once, one row per report
+    assert list(rows[0]) == HISTORY_FIELDS
+    assert rows[0]["session_id"] == "7" and rows[0]["recall"] == "0.5"
+    assert rows[0]["profile"] == "-" and len(rows[0]["config_hash"]) == 8
