@@ -9,7 +9,7 @@ from analytics.report import HISTORY_FIELDS, render_html, thin, timeline_svg, wr
 
 def data(n_signal=300):
     labels = [("present", 1000, 1060), ("absent", 1060, 1090), ("present", 1090, 1120)]
-    signal = [(1000 + i * 0.1, 0.9 if not 1062 <= 1000 + i * 0.1 < 1090 else 0.0) for i in range(n_signal)]
+    signal = [(1000 + i * 0.1, 0.9) for i in range(n_signal)]
     return SessionData(session={"id": 7, "started": 990.0, "ended": 1130.0, "topic": "protocol: presence"},
                        run={"grace_s": 3.0, "protocol": "presence", "status": "completed"},
                        labels=labels, detected=[(1064.0, "absent"), (1150.0, "absent")],
@@ -30,7 +30,7 @@ def test_svg_has_labels_signal_and_markers():
     s = score_presence(d)
     svg = timeline_svg(d, s)
     assert svg.count('<rect class="lab-') == 3
-    assert svg.count("<polyline") == 1
+    assert svg.count("<polyline") == 1          # no gaps in this signal
     # matched: absent (1 expected + 1 detected); missed: present (expected at 1090, never detected);
     # false alarms: none inside the labelled window (1150 is outside); snapshot: 1
     assert svg.count('class="mk-ok"') == 2
@@ -65,3 +65,14 @@ def test_write_report_and_history(tmp_path):
     assert list(rows[0]) == HISTORY_FIELDS
     assert rows[0]["session_id"] == "7" and rows[0]["recall"] == "0.5"
     assert rows[0]["profile"] == "-" and len(rows[0]["config_hash"]) == 8
+
+
+def test_signal_line_breaks_where_no_face_was_logged():
+    from analytics.report import split_at_gaps
+    pts = [(t / 10, 0.9) for t in range(0, 100)] + [(t / 10, 0.8) for t in range(300, 350)]
+    segs = split_at_gaps(pts)
+    assert [len(s) for s in segs] == [100, 50]          # 20 s without rows = one gap
+    d = data()
+    d.signal = pts
+    assert timeline_svg(d, score_presence(d)).count("<polyline") == 2
+    assert split_at_gaps([]) == []

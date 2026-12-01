@@ -43,6 +43,18 @@ def thin(points: list[tuple[float, float]], max_points: int = MAX_POINTS) -> lis
     return out
 
 
+def split_at_gaps(points: list[tuple[float, float]], gap_s: float = 1.0) -> list[list]:
+    """Split a time series where consecutive samples are more than gap_s apart."""
+    segs, cur, last = [], [], None
+    for t, v in points:
+        if last is not None and t - last > gap_s:
+            segs.append(cur)
+            cur = []
+        cur.append((t, v))
+        last = t
+    return segs + [cur] if cur else segs
+
+
 def timeline_svg(data: SessionData, s: dict, width: int = 1000) -> str:
     t0 = data.session["started"]
     t1 = data.session["ended"] or max([t0 + 1] + [b for _, _, b in data.labels] + [p[0] for p in data.signal])
@@ -64,8 +76,10 @@ def timeline_svg(data: SessionData, s: dict, width: int = 1000) -> str:
                    f'{_hms(a)}-{_hms(b)} ({b - a:.0f} s)</title></rect>')
     # signal: face confidence 0..1
     out.append(f'<rect class="sig-bg" x="{left}" y="{y_sig}" width="{width - left - right}" height="{sig_h}"/>')
-    pts = thin(data.signal)
-    if pts:
+    # Signals are only logged while a face is present, so a gap = no face: break the line
+    # there instead of drawing a straight line across the absence.
+    for seg in split_at_gaps(data.signal):
+        pts = thin(seg, max(2, int(MAX_POINTS * len(seg) / max(len(data.signal), 1))))
         poly = " ".join(f"{x(t):.1f},{y_sig + sig_h - v * sig_h:.1f}" for t, v in pts)
         out.append(f'<polyline class="sig" points="{poly}"/>')
     for v in (0, 0.5, 1):
