@@ -1,7 +1,7 @@
 """HTTP API on the Pi. For now: GET /stream, a live MJPEG debug view of the 320x240 frame
 with the detector results (e.g. the face box) drawn on it.
 
-Run:  uvicorn tracker.api:app --host 0.0.0.0 --port 8000
+Run:  python -m tracker.main   (or: uvicorn tracker.api:app --host 127.0.0.1 --port 8000)
 Open (via VS Code port forwarding): http://localhost:8000/stream
 
 Frames are JPEG-encoded in memory (cv2.imencode) and ONLY while a client is connected.
@@ -19,8 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from tracker.capture import Camera
-from tracker.pipeline import Pipeline, apply_opencv_threads, load_config, load_detectors
+from tracker.pipeline import load_config
 
 BOUNDARY = "frame"
 # /stream is only served to connections from the Pi itself. VS Code port forwarding
@@ -122,31 +121,27 @@ async def mjpeg_frames(pipe, state: StreamState, request, fps: float, quality: i
         print(f"/stream: client disconnected ({n} watching)")
 
 
-def create_app(camera_factory=Camera) -> FastAPI:
+def create_app(tracker_factory=None) -> FastAPI:
     cfg = load_config()
-    pcfg = cfg.get("pipeline", {})
     scfg = cfg.get("stream", {})
+    if tracker_factory is None:
+        from tracker.main import Tracker  # imported here: tracker.main imports this module
+        tracker_factory = Tracker
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # uvicorn has installed its signal handlers by now; chain ours in front.
         app.state.shutting_down = threading.Event()
         install_shutdown_hook(app.state.shutting_down)
-        size = (pcfg.get("width", 320), pcfg.get("height", 240))
-        # Models load once, here, BEFORE the camera opens: a missing model file then
-        # fails start-up without leaving the camera running.
-        apply_opencv_threads(pcfg.get("opencv_threads"))  # before any model is created
-        detectors = load_detectors(cfg.get("detectors"), size)
-        cam = camera_factory().start()
-        pipe = Pipeline(cam, *size, detectors=detectors)
-        pipe.start(pcfg.get("fps", 10))
-        app.state.pipe = pipe
+        # The Tracker owns camera, pipeline, detectors, events and the store (tracker/main.py).
+        tracker = tracker_factory().start()
+        app.state.tracker = tracker
+        app.state.pipe = tracker.pipeline
         app.state.stream = StreamState()
         try:
             yield
         finally:
-            pipe.stop()
-            cam.stop()
+            tracker.stop()
 
     app = FastAPI(title="Seeker tracker", lifespan=lifespan)
 
