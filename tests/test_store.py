@@ -132,3 +132,10 @@ def test_list_sessions_newest_first(store):
         store.stop_session(ts=100.0 * i + 50)
     assert [s["topic"] for s in store.list_sessions()] == ["t2", "t1", "t0"]
     assert store.get_session(42) is None
+
+
+def test_set_event_value_fills_in_later(store):
+    eid = store.add_event(10.0, "camera", "look_away")
+    assert store.events(None)[0]["value"] is None
+    store.set_event_value(eid, 12.5)
+    assert store.events(None)[0]["value"] == 12.5

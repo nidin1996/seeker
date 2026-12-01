@@ -140,6 +140,11 @@ class Store:
                 "VALUES (?, ?, ?, ?, ?, ?)", (ts, session_id, source, event, value, confidence))
             return cur.lastrowid
 
+    def set_event_value(self, event_id: int, value) -> None:
+        """Fill in an event's value later, e.g. a look_away's duration once I look back."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE events SET value = ? WHERE id = ?", (value, event_id))
+
     def events(self, session_id: int | None) -> list[dict]:
         """Events of one session in time order (session_id None = events outside sessions)."""
         if session_id is None:
