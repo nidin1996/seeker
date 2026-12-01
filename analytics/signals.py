@@ -83,6 +83,8 @@ def _headpose(r: dict) -> list[tuple[str, float | None]]:
     rows = [(n, float(r[n])) for n in HEADPOSE_NAMES]
     for m in ("baseline", "full"):
         rows += [(f"{n}_{m}", float(r[f"{n}_{m}"])) for n in HEADPOSE_NAMES if f"{n}_{m}" in r]
+    if "landmarks_ms_full" in r:                 # cost of LBF + solvePnP this frame (0 when reused)
+        rows.append(("landmarks_ms_full", float(r["landmarks_ms_full"])))
     return rows
 
 
