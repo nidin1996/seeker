@@ -99,7 +99,14 @@ def _eyes(r: dict) -> list[tuple[str, float | None]]:
     return rows
 
 
-EXTRACTORS = {"presence": _presence, "headpose": _headpose, "eyes": _eyes}
+def _blink(r: dict) -> list[tuple[str, float | None]]:
+    """One row per blink: its duration (the blink event has it too; here it sits next to
+    the EAR rows for analysis)."""
+    b = r.get("blink")
+    return [("blink_ms", float(b["duration_ms"]))] if b else []
+
+
+EXTRACTORS = {"presence": _presence, "headpose": _headpose, "eyes": _eyes, "blink": _blink}
 
 
 def _temp_c() -> float | None:

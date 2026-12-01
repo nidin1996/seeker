@@ -290,3 +290,16 @@ def test_health_has_fps_eye_when_the_eye_path_runs(tmp_path):
     assert h["fps_eye"] == pytest.approx(15.0) and h["fps_face"] == pytest.approx(10.0)
     clock.t = 120.0
     assert log.write_health()["fps_eye"] == 0        # eyes on, but no frames this interval
+
+
+def test_blink_logs_its_duration_once(tmp_path):
+    log, clock, _ = make(tmp_path)
+    r = eye_result(100.0)
+    r["results"]["blink"] = {"ok": True, "blink": None, "count": 0}
+    log.log_result(r)
+    r2 = eye_result(100.07)
+    r2["results"]["blink"] = {"ok": True, "blink": {"ts": 99.9, "duration_ms": 180.0}, "count": 1}
+    log.log_result(r2)
+    log.flush()
+    got = [(x["detector"], x["name"], x["value"]) for x in rows(log) if x["detector"] == "blink"]
+    assert got == [("blink", "blink_ms", 180.0)]
