@@ -269,6 +269,7 @@ def jitter(angles: dict, windows: list[tuple[float, float]], skip_s: float = 0.0
     return out
 
 
+
 def score_look_away(data: SessionData, cfg: dict | None = None) -> dict:
     out = _score_detector(data, look_away_rules(cfg), "look_away")
     # Duration check: the stored look_away duration vs the label's duration.
@@ -289,14 +290,79 @@ def score_look_away(data: SessionData, cfg: dict | None = None) -> dict:
     return out
 
 
+HEADPOSE_ANGLES = ("yaw_raw", "pitch_raw", "roll_raw", "yaw", "pitch", "roll")
+
+
+def replay_look_away(yaw: list, pitch: list, screen: dict, cfg: dict | None = None):
+    """Run the look_away rule offline on logged smoothed angles (like the tracker does live).
+
+    Returns (detected [(ts, "look_away")], values {(ts, "look_away"): duration}). A gap in
+    the samples longer than max_gap means the face was lost: an open look_away ends at the
+    last sample before the gap (live, presence's `absent` closes it)."""
+    from tracker.detectors.headpose import outside_screen
+    from tracker.events import look_away_debouncer
+    deb = look_away_debouncer((cfg or {}).get("events", {}).get("look_away"))
+    pitch_at = dict(pitch)
+    detected, values, open_, last = [], {}, None, None
+
+    def close(end):
+        values[(open_, "look_away")] = round(max(0.0, end - open_), 1)
+
+    for t, y in yaw:
+        if t not in pitch_at:
+            continue
+        if open_ is not None and last is not None and t - last > deb.max_gap:
+            close(last)
+            open_ = None
+        ev = deb.update(t, outside_screen(y, pitch_at[t], screen))
+        if ev is not None and ev.event == "look_away":
+            detected.append((ev.ts, "look_away"))
+            values[(ev.ts, "look_away")] = None
+            open_ = ev.ts
+        elif ev is not None and ev.event == "look_back" and open_ is not None:
+            close(ev.ts)
+            open_ = None
+        last = t
+    if open_ is not None and last is not None:
+        close(last)
+    return detected, values
+
+
+def compare_headpose(data: SessionData, cfg: dict | None = None) -> list[dict]:
+    """Baseline vs full from ONE recording (headpose method 'both'): each method's own
+    logged angles, replayed through the look_away rule with that method's own calibrated
+    screen range, scored against the same labels; plus jitter and the LBF time."""
+    import dataclasses
+    from tracker.detectors.headpose import screen_for
+    hp = (cfg or {}).get("detectors", {}).get("headpose", {})
+    out = []
+    for m in ("baseline", "full"):
+        yaw, pitch, screen = (data.angles or {}).get(f"yaw_{m}"), (data.angles or {}).get(f"pitch_{m}"), screen_for(hp, m)
+        if not yaw or not pitch or not screen:
+            continue
+        det, vals = replay_look_away(yaw, pitch, screen, cfg)
+        own = {n: data.angles[f"{n}_{m}"] for n in HEADPOSE_ANGLES if f"{n}_{m}" in data.angles}
+        s = score_look_away(dataclasses.replace(data, detected=det, event_values=vals, angles=own), cfg)
+        s.update(detector=f"look_away[{m}]", method=m, replayed=True, screen=screen)
+        if m == "full":
+            lm = [v for _, v in data.angles.get("landmarks_ms_full", [])]
+            calls = [v for v in lm if v > 0.5]           # frames where LBF actually ran
+            s["lbf_ms_median"] = percentile(calls, 50)
+            s["lbf_ms_per_face_frame"] = float(np.mean(lm)) if lm else None
+        out.append(s)
+    return out
+
+
 def score_all(data: SessionData, cfg: dict | None = None) -> list[dict]:
-    """Score every detector the session has labels for."""
+    """Score every detector the session has labels for. A look_away run recorded with
+    headpose method 'both' also gets the baseline-vs-full comparison (replayed)."""
     names = {label for label, _, _ in data.labels}
     scores = []
     if "absent" in names:
         scores.append(score_presence(data, cfg))
     if "look_away" in names:
         scores.append(score_look_away(data, cfg))
+        scores += compare_headpose(data, cfg)
     return scores
 
 

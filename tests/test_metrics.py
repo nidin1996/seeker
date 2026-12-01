@@ -189,3 +189,64 @@ def test_score_all_scores_only_labelled_detectors():
     assert [s["detector"] for s in score_all(d)] == ["look_away"]        # no 'absent' labels
     d.labels = d.labels + [("absent", 140, 160)]
     assert [s["detector"] for s in score_all(d)] == ["presence", "look_away"]
+
+
+# --- baseline vs full comparison (2b) ---------------------------------------------------------
+from analytics.metrics import compare_headpose, replay_look_away  # noqa: E402
+
+SCR = {"yaw": [-20.0, 10.0], "pitch": [0.0, 20.0]}
+
+
+def series(spec, fps=10):
+    """[(t, value)] from [(start, end, value)] pieces."""
+    out = []
+    for a, b, v in spec:
+        out += [(a + i / fps, v) for i in range(round((b - a) * fps))]
+    return out
+
+
+def test_replay_finds_look_aways_with_durations():
+    yaw = series([(0, 20, 0.0), (20, 30, 45.0), (30, 60, 0.0)])
+    pitch = series([(0, 60, 10.0)])
+    det, vals = replay_look_away(yaw, pitch, SCR)
+    assert det == [(20.0, "look_away")]
+    assert vals[(20.0, "look_away")] == 10.0                  # back at 30, confirmed after 1 s
+
+
+def test_replay_short_glance_and_face_loss():
+    yaw = series([(0, 10, 0.0), (10, 13, 45.0), (13, 30, 0.0)])
+    assert replay_look_away(yaw, series([(0, 30, 10.0)]), SCR)[0] == []          # 3 s: nothing
+    # away from 10 s, face lost at 17 s (no samples until 40 s): ends at the last sample
+    yaw = series([(0, 10, 0.0), (10, 17, 45.0), (40, 50, 0.0)])
+    det, vals = replay_look_away(yaw, series([(0, 17, 10.0), (40, 50, 10.0)]), SCR)
+    assert det == [(10.0, "look_away")] and vals[(10.0, "look_away")] == pytest.approx(6.9)
+
+
+def test_compare_uses_each_methods_own_angles_and_range():
+    # truth: one 10 s look_away at 20 s, still 40-60 s
+    labels = [("present", 0, 20), ("look_away", 20, 30), ("present", 30, 40), ("still", 40, 60)]
+    pitch = series([(0, 60, 10.0)])
+    angles = {
+        # baseline: turn reaches only 15 deg -> inside its range [-20, 10]? no: 15 > 10 -> away
+        "yaw_baseline": series([(0, 20, 0.0), (20, 30, 15.0), (30, 60, 0.0)]), "pitch_baseline": pitch,
+        # full: measures the same turn as 25 deg; its own range is wider [-30, 20] -> still away
+        "yaw_full": series([(0, 20, 0.0), (20, 30, 25.0), (30, 60, 0.0)]), "pitch_full": pitch,
+        "landmarks_ms_full": [(t, 11.0 if i % 2 == 0 else 0.0) for i, (t, _) in enumerate(pitch)],
+    }
+    for m in ("baseline", "full"):
+        for n in ("yaw_raw", "pitch_raw", "roll_raw", "pitch", "roll"):
+            angles.setdefault(f"{n}_{m}", angles[f"pitch_{m}"] if n.startswith("pitch") else series([(0, 60, 0.0)]))
+        angles.setdefault(f"yaw_raw_{m}", angles[f"yaw_{m}"])
+    cfg = {"detectors": {"headpose": {"screen": SCR, "screen_full": {"yaw": [-30.0, 20.0], "pitch": [0.0, 20.0]}}}}
+    d = SessionData(session={"id": 9, "started": 0.0, "ended": 60.0, "topic": "t"},
+                    run={"grace_s": 2.0, "protocol": "look_away", "status": "completed"}, labels=labels,
+                    detected=[], snapshot=[], signal=[], health=[], event_values={}, angles=angles)
+    cmp = {s["method"]: s for s in compare_headpose(d, cfg)}
+    assert set(cmp) == {"baseline", "full"}
+    assert cmp["baseline"]["overall"]["f1"] == 1.0 and cmp["full"]["overall"]["f1"] == 1.0
+    assert cmp["full"]["screen"]["yaw"] == [-30.0, 20.0]                 # its own range
+    assert cmp["full"]["lbf_ms_median"] == 11.0 and cmp["full"]["lbf_ms_per_face_frame"] == pytest.approx(5.5)
+    assert cmp["full"]["jitter_deg"]["yaw"] == 0.0
+    assert cmp["baseline"]["detector"] == "look_away[baseline]"
+    # without screen_full the full method can't be compared (no range = no look_away)
+    assert [s["method"] for s in compare_headpose(d, {"detectors": {"headpose": {"screen": SCR}}})] == ["baseline"]
