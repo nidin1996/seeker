@@ -22,6 +22,12 @@ MODELS = {
                "face_detection_yunet/face_detection_yunet_2023mar.onnx",
         "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
     },
+    # Facemark LBF 68-point landmarks (the model OpenCV's Facemark docs use). Used by the
+    # "full" head-pose method (tracker/detectors/headpose.py). About 56 MB.
+    "lbfmodel.yaml": {
+        "url": "https://raw.githubusercontent.com/kurnianggoro/GSOC2017/master/data/lbfmodel.yaml",
+        "sha256": "70dd8b1657c42d1595d6bd13d97d932877b3bed54a95d3c4733a0f740d1fd66b",
+    },
 }
 
 
