@@ -323,3 +323,36 @@ The replayed baseline gives the same F1 and timing as the live look_away events 
 
 ### Recommendation
 **Keep baseline.** It meets the Definition-of-done targets (look_away F1 1.0, jitter ≤ 2°) at no extra cost; full is worse on every measure here and costs 74 MB and 6.7% CPU. The choice is `detectors.headpose.method` in `config.yaml`; full stays available (`method: full | both`) for a later study.
+
+---
+
+## Eye path: EAR cost and first look (Part B, eyes step 1)
+
+```bash
+python -m tracker.main --stats     # prints "eye fps" and eye-path ms p50 / p95 every 10 s
+```
+
+The eye path is a second thread (`EyePath` in `tracker/pipeline.py`). At `eye_fps: 15` it takes the newest camera frame and the face path's latest YuNet box, then fits Facemark LBF on the 640x480 gray frame. EAR per eye comes from LBF points 36–41 and 42–47. Signals per eye frame with a face: `ear_right`, `ear_left`, and `ear_baseline` once it is set. `fps_eye` is in the health table.
+
+### Why LBF on every eye frame
+LBF is a whole-face model, so it can't be fitted to an eye crop alone. The cheaper alternative was to run LBF on the face path for the eye corners and then measure eyelid opening from pixel brightness on the fast path. That still costs the face-path LBF, and it would be a home-made measure that glasses and lighting can break. A fresh LBF fit on each frame gives the published EAR (Soukupová & Čech 2016) with no lag from earlier frames.
+
+### Result: 2026-12-01, 5.5 min, me at the desk, no session
+| | before (face path only, baseline head pose) | with the eye path |
+|---|---|---|
+| face fps / eye fps | 10.0 / – | **10.0 / 15.0** (both held the whole run) |
+| eye path ms per frame | – | **p50 17.5, p95 26.5** (LBF 11.4 ms alone; the rest is the 640x480 copy, gray conversion and sharing the CPU with the face path) |
+| CPU (% of one core) | 44% | **~79%** (+35%, about 9% of the Pi's 4 cores) |
+| RSS | 78 MB | **196–200 MB** (+90 MB at load for LBF); +3 MB over 5 min, including a `/stream` client connecting (leak rule: ≤ 20 MB) |
+| temperature | | 41–47 °C |
+| swap | | none (`free -m`: 0 used) |
+
+**First look at the EAR signal.** This was a normal run, not a protocol, so there's no ground truth yet:
+- **Open-eye baseline:** 0.313, set after 120 s of on-screen face time. Median EAR per eye was 0.30 (right) and 0.29 (left).
+- **Noise:** large. The frame-to-frame change has a median of 0.02 and a p95 of 0.07. One-second medians range from 0.22 to 0.41 (p5–p95).
+- **Dips:** 187 dips below 0.7 × baseline in 325 s (34/min, more than the 15–20 blinks/min people usually make). Most last a single frame (67 ms), so many are LBF noise, not blinks.
+
+### What we learned
+- **Both rates hold** on the Pi, with flat memory and no swap. The camera's ~16.6 fps caps the eye path at 15 fps.
+- **The eye path costs more CPU than the estimate** (35% of one core, not 17%): LBF takes 17.5 ms in the running tracker against 11.4 ms alone.
+- **Single LBF frames are noisy.** blink.py (next step) must smooth EAR (`filters.py`) and require a dip to last ≥ 100 ms. The blink protocol will show whether real blinks stand out from the noise. If they don't, the fallback is the eyelid-brightness method described above.
