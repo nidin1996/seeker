@@ -1,0 +1,17 @@
+# Presence protocol: ground truth for the presence detector (present / absent events).
+# Labels are the TRUE physical state; metrics.py applies the event rules
+# (present >= 3 s, absent >= 10 s). So the 6 s lean-out is labelled absent, and the
+# detector should NOT fire an absent event for it: that's what this step tests.
+name: presence
+description: Sit, leave and return, including the hard cases (looking down, a short lean-out).
+prepare_s: 10   # countdown before step 1, to get into position
+grace_s: 3      # metrics ignore the first 3 s of each step (walking to or from the desk)
+steps:
+  - {say: "Sit at the desk, look at the screen",  label: present, duration_s: 60}
+  - {say: "Leave the desk, out of camera view",   label: absent,  duration_s: 30}
+  - {say: "Come back and sit down",               label: present, duration_s: 45}
+  - {say: "Look down at your lap (stay seated)",  label: present, duration_s: 15}
+  - {say: "Lean out of view for a moment",        label: absent,  duration_s: 6}
+  - {say: "Back to the screen",                   label: present, duration_s: 30}
+  - {say: "Leave again",                          label: absent,  duration_s: 20}
+  - {say: "Come back and sit down",               label: present, duration_s: 30}
