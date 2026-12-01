@@ -38,6 +38,15 @@ def presence_rules(cfg: dict | None = None) -> list[dict]:
             {"event": "absent", "label": "absent", "min_s": float(c.get("absent_after_s", 10)), "tol_s": 3.0}]
 
 
+def look_away_rules(cfg: dict | None = None) -> list[dict]:
+    """look_away: >= 5 s off screen (config events.look_away). "*" = every other label
+    (present, still, ...) counts as on screen; returning there needs back_after_s and
+    emits nothing (event None)."""
+    c = (cfg or {}).get("events", {}).get("look_away", {})
+    return [{"event": "look_away", "label": "look_away", "min_s": float(c.get("away_after_s", 5)), "tol_s": 3.0},
+            {"event": None, "label": "*", "min_s": float(c.get("back_after_s", 1)), "tol_s": 0.0}]
+
+
 # --- pure functions (tested with hand-made lists) ------------------------------------
 def percentile(values, q: float) -> float | None:
     return float(np.percentile(values, q)) if len(values) else None
@@ -62,7 +71,9 @@ def expected_events(labels: list[tuple[str, float, float]], rules: list[dict]) -
     merged: list[list] = []
     for label, a, b in sorted(labels, key=lambda x: x[1]):
         if label not in by_label:
-            continue
+            if "*" not in by_label:
+                continue
+            label = "*"                      # a rule for "every other label"
         if merged and merged[-1][0] == label and abs(merged[-1][2] - a) < 1e-6:
             merged[-1][2] = b
         else:
@@ -72,7 +83,8 @@ def expected_events(labels: list[tuple[str, float, float]], rules: list[dict]) -
         if state is None:
             state = label
         elif label != state and b - a >= by_label[label]["min_s"] - 1e-9:
-            out.append((a, by_label[label]["event"]))
+            if by_label[label]["event"]:     # event None: a state change that emits nothing
+                out.append((a, by_label[label]["event"]))
             state = label
     return out
 
@@ -123,6 +135,7 @@ def match(expected: list[tuple[float, str]], detected: list[tuple[float, str]],
 
 def score(expected, detected, rules: list[dict], grace: float, labelled_s: float) -> dict:
     """Full event score: overall and per event type, offsets, latency, false alarms per hour."""
+    rules = [r for r in rules if r["event"]]
     tol = {r["event"]: r["tol_s"] for r in rules}
     wait = {r["event"]: r["min_s"] for r in rules}
     m = match(expected, detected, tol, grace)
@@ -169,6 +182,8 @@ class SessionData:
     snapshot: list[tuple[float, str]]
     signal: list[tuple[float, float]]          # (ts, presence confidence)
     health: list[dict]
+    event_values: dict = None                 # (ts, event) -> value, e.g. look_away duration
+    angles: dict = None                       # headpose name -> [(ts, degrees)]
 
 
 def load_session(db_path, session_id: int) -> SessionData:
@@ -185,8 +200,8 @@ def load_session(db_path, session_id: int) -> SessionData:
         labels = [(r["label"], r["ts_start"], r["ts_end"]) for r in q(
             "SELECT label, ts_start, ts_end FROM labels WHERE session_id = ? AND ts_end IS NOT NULL "
             "ORDER BY ts_start", session_id)] if "labels" in tables else []
-        events = q("SELECT ts, event FROM events WHERE session_id = ? AND source = 'camera' ORDER BY ts, id",
-                   session_id)
+        events = q("SELECT ts, event, value FROM events WHERE session_id = ? AND source = 'camera' "
+                   "ORDER BY ts, id", session_id)
         # The snapshot is written at exactly the session's start time (tracker/main.py).
         snap = [(e["ts"], e["event"]) for e in events if abs(e["ts"] - session["started"]) < 1e-6]
         detected = [(e["ts"], e["event"]) for e in events if abs(e["ts"] - session["started"]) >= 1e-6]
@@ -195,23 +210,94 @@ def load_session(db_path, session_id: int) -> SessionData:
             "AND name = 'confidence' ORDER BY ts", session_id)] if "signals" in tables else []
         health = q("SELECT * FROM health WHERE session_id = ? ORDER BY ts", session_id) \
             if "health" in tables else []
-    return SessionData(session, run, labels, detected, snap, signal, health)
+        angles: dict = {}
+        if "signals" in tables:
+            for r in q("SELECT ts, name, value FROM signals WHERE session_id = ? AND detector = 'headpose' "
+                       "ORDER BY ts", session_id):
+                angles.setdefault(r["name"], []).append((r["ts"], r["value"]))
+    values = {(e["ts"], e["event"]): e["value"] for e in events}
+    return SessionData(session, run, labels, detected, snap, signal, health, values, angles)
 
 
-def score_presence(data: SessionData, cfg: dict | None = None) -> dict:
-    rules = presence_rules(cfg)
+def _score_detector(data: SessionData, rules: list[dict], name: str) -> dict:
     grace = float(data.run["grace_s"]) if data.run else 0.0
     exp = expected_events(data.labels, rules)
-    if data.labels:   # only score events inside the labelled time (plus the matching window)
-        lo = data.labels[0][1] - max(r["tol_s"] for r in rules)
-        hi = data.labels[-1][2] + grace + max(r["tol_s"] for r in rules)
-        det = [d for d in data.detected if lo <= d[0] <= hi]
+    events = {r["event"] for r in rules if r["event"]}
+    tol = max(r["tol_s"] for r in rules)
+    if data.labels:   # only this detector's events, inside the labelled time (+ matching window)
+        lo, hi = data.labels[0][1] - tol, data.labels[-1][2] + grace + tol
+        det = [d for d in data.detected if d[1] in events and lo <= d[0] <= hi]
     else:
         det = []
     labelled = sum(b - a for _, a, b in data.labels)
     out = score(exp, det, rules, grace, labelled)
-    out.update(detector="presence", rules=rules, cost=cost(data.health))
+    out.update(detector=name, rules=[r for r in rules if r["event"]], cost=cost(data.health))
     return out
+
+
+def score_presence(data: SessionData, cfg: dict | None = None) -> dict:
+    return _score_detector(data, presence_rules(cfg), "presence")
+
+
+def label_durations(labels, label: str) -> dict[float, float]:
+    """start -> duration of each (merged) run of `label`."""
+    out, cur = {}, None
+    for name, a, b in sorted(labels, key=lambda x: x[1]):
+        if name == label and cur is not None and abs(out[cur] + cur - a) < 1e-6:
+            out[cur] = b - cur
+        elif name == label:
+            cur, out[a] = a, b - a
+        else:
+            cur = None
+    return out
+
+
+def jitter(angles: dict, windows: list[tuple[float, float]], skip_s: float = 0.0) -> dict:
+    """Head-pose jitter while still: standard deviation (degrees) of each angle inside the
+    windows, around each window's own mean (so different still poses don't add up).
+    The first skip_s of every window is ignored (the head is still settling)."""
+    import numpy as np
+    out = {}
+    for name, samples in (angles or {}).items():
+        dev = []
+        for a, b in windows:
+            vals = [v for t, v in samples if a + skip_s <= t <= b]
+            if len(vals) >= 2:
+                m = float(np.mean(vals))
+                dev += [v - m for v in vals]
+        out[name] = float(np.sqrt(np.mean(np.square(dev)))) if len(dev) >= 2 else None
+    return out
+
+
+def score_look_away(data: SessionData, cfg: dict | None = None) -> dict:
+    out = _score_detector(data, look_away_rules(cfg), "look_away")
+    # Duration check: the stored look_away duration vs the label's duration.
+    durations = label_durations(data.labels, "look_away")
+    errors = []
+    for m in out["matched"]:
+        value = (data.event_values or {}).get((m["detected"], "look_away"))
+        truth = durations.get(m["expected"])
+        m["duration_s"], m["label_duration_s"] = value, truth
+        if value is not None and truth is not None:
+            errors.append(value - truth)
+    out["duration_error_median_s"] = percentile([abs(e) for e in errors], 50)
+    out["duration_errors_s"] = errors
+    still = [(a, b) for name, a, b in data.labels if name == "still"]
+    grace = float(data.run["grace_s"]) if data.run else 0.0
+    out["jitter_deg"] = jitter(data.angles, still, skip_s=grace + 1.0)
+    out["still_s"] = sum(b - a for a, b in still)
+    return out
+
+
+def score_all(data: SessionData, cfg: dict | None = None) -> list[dict]:
+    """Score every detector the session has labels for."""
+    names = {label for label, _, _ in data.labels}
+    scores = []
+    if "absent" in names:
+        scores.append(score_presence(data, cfg))
+    if "look_away" in names:
+        scores.append(score_look_away(data, cfg))
+    return scores
 
 
 # --- CLI ----------------------------------------------------------------------------------
@@ -221,10 +307,10 @@ def _fmt(v, nd=2, unit=""):
 
 def print_score(s: dict, session: dict, run: dict | None) -> None:
     o = s["overall"]
-    print(f"Session {session['id']} ({session['topic']}), "
+    print(f"\n== {s['detector']} ==  session {session['id']} ({session['topic']}), "
           f"{'protocol ' + run['protocol'] + ' (' + run['status'] + ')' if run else 'no protocol run'}, "
           f"labelled {s['labelled_s'] / 60:.1f} min, grace {s['grace_s']:g} s")
-    print(f"\n{'':12}{'TP':>4}{'FP':>4}{'FN':>4}{'precision':>11}{'recall':>8}{'F1':>7}"
+    print(f"{'':12}{'TP':>4}{'FP':>4}{'FN':>4}{'precision':>11}{'recall':>8}{'F1':>7}"
           f"{'offset med':>12}{'latency med':>13}{'p95':>7}{'FA/h':>7}")
     for name, r in [("all", o)] + list(s["per_event"].items()):
         print(f"{name:12}{r['tp']:4d}{r['fp']:4d}{r['fn']:4d}{_fmt(r['precision']):>11}"
@@ -235,6 +321,15 @@ def print_score(s: dict, session: dict, run: dict | None) -> None:
         print(f"  missed        {m['event']:<8} expected at +{m['expected'] - session['started']:.1f} s")
     for f in s["false_positives"]:
         print(f"  false alarm   {f['event']:<8} at +{f['detected'] - session['started']:.1f} s")
+    if "jitter_deg" in s:
+        for m in s["matched"]:
+            if m.get("duration_s") is not None:
+                print(f"  look_away at +{m['expected'] - session['started']:.0f} s: stored {m['duration_s']:.1f} s, "
+                      f"label {m['label_duration_s']:.1f} s")
+        j = s["jitter_deg"]
+        print(f"jitter while still ({s['still_s']:.0f} s labelled), std in degrees:")
+        for a in ("yaw", "pitch", "roll"):
+            print(f"  {a:<6} raw {_fmt(j.get(a + '_raw'), 2)}   smoothed {_fmt(j.get(a), 2)}")
     c = s["cost"]
     if c.get("rows"):
         print(f"\ncost: fps {_fmt(c['fps_mean'], 1)} (min {_fmt(c['fps_min'], 1)}), CPU {_fmt(c['cpu_mean'], 1)}% "
@@ -246,7 +341,7 @@ def print_score(s: dict, session: dict, run: dict | None) -> None:
 def main(argv=None) -> int:
     from tracker.pipeline import load_config
     parser = argparse.ArgumentParser(prog="python -m analytics.metrics",
-                                     description="Score presence for one session against its labels.")
+                                     description="Score each detector of one session against its labels.")
     parser.add_argument("session_id", type=int)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -257,15 +352,16 @@ def main(argv=None) -> int:
     except LookupError as e:
         print(e, file=sys.stderr)
         return 1
-    if not data.labels:
-        print(f"session {args.session_id} has no labels: run a protocol "
-              "(python -m analytics.protocol presence) or use analytics.labels", file=sys.stderr)
+    scores = score_all(data, cfg) if data.labels else []
+    if not scores:
+        print(f"session {args.session_id} has no labels to score: run a protocol "
+              "(python -m analytics.protocol presence | look_away) or use analytics.labels", file=sys.stderr)
         return 1
-    s = score_presence(data, cfg)
     if args.json:
-        print(json.dumps(s, indent=2))
+        print(json.dumps(scores, indent=2))
     else:
-        print_score(s, data.session, data.run)
+        for s in scores:
+            print_score(s, data.session, data.run)
     return 0
 
 

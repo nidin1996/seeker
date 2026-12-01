@@ -124,3 +124,68 @@ def test_more_matches_beat_smaller_offsets():
     # Pairing 100<->100.5 would leave 103 without a partner; 100<->99 and 103<->100.5 match both.
     m = match([(100.0, "present"), (103.0, "present")], [(99.0, "present"), (100.5, "present")], TOL, 3)
     assert len(m["matched"]) == 2 and m["missed"] == [] and m["false_positives"] == []
+
+
+# --- look_away + jitter (1c) ---------------------------------------------------------------
+from analytics.metrics import jitter, label_durations, look_away_rules, score_all, score_look_away  # noqa: E402
+
+LA_RULES = look_away_rules()                 # look_away >= 5 s, back >= 1 s, tol 3 s
+LA_LABELS = [("present", 0, 20), ("look_away", 20, 30), ("present", 30, 45), ("look_away", 45, 55),
+             ("present", 55, 70), ("look_away", 70, 80), ("present", 80, 95), ("still", 95, 115),
+             ("look_away", 115, 118), ("present", 118, 133)]       # = look_away.yaml without prepare
+
+
+def test_look_away_expected_events_from_the_protocol():
+    # three 10 s look-aways expected; the 3 s glance (and the return from it) expects nothing
+    assert expected_events(LA_LABELS, LA_RULES) == [(20, "look_away"), (45, "look_away"), (70, "look_away")]
+
+
+def test_still_and_present_both_count_as_on_screen():
+    labels = [("present", 0, 10), ("still", 10, 30), ("look_away", 30, 40), ("still", 40, 60)]
+    assert expected_events(labels, LA_RULES) == [(30, "look_away")]
+
+
+def test_label_durations_merge_adjacent_runs():
+    assert label_durations(LA_LABELS, "look_away") == {20: 10, 45: 10, 70: 10, 115: 3}
+    assert label_durations([("look_away", 0, 4), ("look_away", 4, 10), ("present", 10, 20)], "look_away") == {0: 10}
+
+
+def test_jitter_known_values():
+    # yaw alternates 9/11 around 10 -> std 1.0; a second window around 50 doesn't add its offset
+    yaw = [(t / 10, 10 + (1 if i % 2 else -1)) for i, t in enumerate(range(0, 100))] + \
+          [(20 + t / 10, 50 + (1 if i % 2 else -1)) for i, t in enumerate(range(0, 100))]
+    j = jitter({"yaw": yaw, "pitch": [(t / 10, 5.0) for t in range(100)]}, [(0, 9.9), (20, 29.9)])
+    assert j["yaw"] == pytest.approx(1.0) and j["pitch"] == 0.0
+    # skip_s ignores the settling at the start of the window
+    settle = [(t / 10, 30.0 if t < 10 else 0.0) for t in range(100)]
+    assert jitter({"yaw": settle}, [(0, 9.9)], skip_s=1.0)["yaw"] == 0.0
+    assert jitter({"yaw": [(0, 1.0)]}, [(0, 10)])["yaw"] is None          # too few samples
+
+
+def la_data(detected, values, angles=None):
+    return SessionData(session={"id": 2, "started": 0.0, "ended": 140.0, "topic": "t"},
+                       run={"grace_s": 2.0, "protocol": "look_away", "status": "completed"},
+                       labels=LA_LABELS, detected=detected, snapshot=[], signal=[], health=[],
+                       event_values=values, angles=angles or {})
+
+
+def test_score_look_away_with_durations_and_presence_events_ignored():
+    det = [(21.5, "look_away"), (46.0, "look_away"), (71.0, "look_away"), (116.0, "look_away"),
+           (60.0, "absent")]                                              # absent: not look_away's business
+    vals = {(21.5, "look_away"): 9.5, (46.0, "look_away"): 10.0, (71.0, "look_away"): 11.0,
+            (116.0, "look_away"): 3.0}
+    s = score_look_away(la_data(det, vals))
+    o = s["overall"]
+    assert (o["tp"], o["fp"], o["fn"]) == (3, 1, 0)                     # the glance event is a false alarm
+    assert s["false_positives"] == [{"event": "look_away", "detected": 116.0}]
+    assert s["duration_errors_s"] == [-0.5, 0.0, 1.0]
+    assert s["duration_error_median_s"] == 0.5
+    assert s["per_event"]["look_away"]["latency_median_s"] == 6.0        # offset 1 + wait 5
+    assert s["still_s"] == 20
+
+
+def test_score_all_scores_only_labelled_detectors():
+    d = la_data([], {})
+    assert [s["detector"] for s in score_all(d)] == ["look_away"]        # no 'absent' labels
+    d.labels = d.labels + [("absent", 140, 160)]
+    assert [s["detector"] for s in score_all(d)] == ["presence", "look_away"]
