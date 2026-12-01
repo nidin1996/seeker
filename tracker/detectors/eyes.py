@@ -96,8 +96,7 @@ class EyesDetector:
     name = "eyes"
 
     def __init__(self, lbf_model: str = DEFAULT_LBF, baseline_s: float = 120.0,
-                 max_box_age_s: float = 0.5, facemark=None, **_ignored):
-        self.max_box_age_s = max_box_age_s
+                 facemark=None, **_ignored):   # max_box_age_s is EyePath's (tracker/pipeline.py)
         self.baseline = OpenEyeBaseline(baseline_s)
         self._fm = facemark or self._load_lbf(lbf_model)   # loaded once (~74 MB in the pipeline)
         self._gray = None                                  # reused grayscale buffer
