@@ -47,7 +47,8 @@ detectors:
 
   eyes:
     enabled: true         # needs presence (uses YuNet's face box); runs on the eye path
-    lbf_model: models/lbfmodel.yaml   # Facemark LBF 68 points, fitted on every eye frame (~11 ms)
+    mesh_model: models/face_landmark.tflite   # Face Mesh 468 points via cv2.dnn, every eye frame
+                          # (LBF couldn't see closed eyes: analytics/README.md, Eye path)
     baseline_s: 120       # open-eye EAR = median over the first 120 s of on-screen face time
                           # after start and after each session start
     max_box_age_s: 0.5    # use the face path's box only if it is at most this old
