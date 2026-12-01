@@ -36,6 +36,11 @@ events:
     absent_after_s: 10        # CLAUDE.md: no face for >= 10 s
     flicker_tolerance_s: 0.5  # contrary readings shorter than this (5 frames at 10 fps) are ignored
     max_gap_s: 2              # no readings for longer than this restarts the count (missing data ≠ absent)
+  look_away:                  # head pose outside detectors.headpose.screen (needs calibration)
+    away_after_s: 5           # CLAUDE.md: outside the screen range for >= 5 s
+    back_after_s: 1           # back on screen this long ends it; its duration is then stored
+    flicker_tolerance_s: 0.5
+    max_gap_s: 2
 
 store:
   path: data/seeker.db   # SQLite: sessions + events. Private to the Pi (gitignored, localhost-only API)
