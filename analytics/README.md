@@ -378,6 +378,20 @@ What the table shows:
 
 The open-eye baseline came out at 0.215 (Face Mesh units).
 
+**Check through the real tracker (21:00–21:04): 3 × 5 s eyes closed, while looking at the screen.** There's no labelled protocol yet, so I found the closures in the EAR timeline: three blocks of 8–10 s where the 1-second medians drop to 0.13–0.18. Each was compared with the 15 s of open eyes before it:
+
+| closure | closed EAR p50 | open p50 (15 s before) | closed/open | AUC |
+|---|---|---|---|---|
+| 21:02:04 | 0.155 | 0.186 | 0.83 | 0.82 |
+| 21:02:43 | 0.171 | 0.236 | 0.73 | 0.95 |
+| 21:03:32 | 0.173 | 0.226 | 0.76 | 0.96 |
+| all | 0.168 | 0.217 | 0.77 | 0.87 (d-prime 1.8) |
+
+- **The closures stand out** in the live tracker, though a little less cleanly than in the comparison script (AUC 0.87 vs 0.95).
+- **The open-eye level drifts.** Its 1-second medians move between ~0.19 and ~0.27 over a few minutes. A fixed session baseline × k will either miss closures while the level is high or fire falsely while it is low.
+
+**For blink.py:** detect a blink as a short dip below the *recent* open level (e.g. a rolling median of the last few seconds), with the session baseline only as a fallback. Tune it on the blink protocol.
+
 ### What we learned
 - **Check whether a landmark model can see the state you need** before building on it. LBF finds faces well, but it can't see closed eyes.
 - **Face Mesh costs more CPU** (+17% of one core compared with LBF). It is still within one core, and fps held. It uses 70 MB less RAM.
