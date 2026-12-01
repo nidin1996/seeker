@@ -266,3 +266,17 @@ def test_new_session_resets_the_open_eye_baseline(tmp_path):
     assert eyes.resets == 1
     feed(tr, clock, 6.5, 10.0, True)                                # same session: no reset
     assert eyes.resets == 1
+
+
+def test_blink_events_written_with_duration_and_cached_session(tmp_path):
+    tr, store, clock, logs = make(tmp_path)
+    sid = store.start_session("reading", ts=999_999.0)["id"]
+    feed(tr, clock, 0.0, 2.5, True)                                 # face path reads the session
+    clock.mono_now = 3.0
+    tr.handle_eye_result({"ts": 3.0, "results": {"blink": {"ok": True, "blink": None}}})
+    tr.handle_eye_result({"ts": 3.0, "results": {"blink": {"ok": True,
+                                                           "blink": {"ts": 2.8, "duration_ms": 200.0}}}})
+    tr.handle_eye_result({"ts": 3.1, "results": {}})                 # no face: nothing
+    ev = [e for e in store.events(sid) if e["event"] == "blink"]
+    assert [(e["ts"], e["value"], e["source"]) for e in ev] == [(1_000_002.8, 200.0, "camera")]
+    assert "blink" in logs[-1] and "200 ms" in logs[-1]

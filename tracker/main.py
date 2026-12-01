@@ -18,7 +18,7 @@ import psutil
 from analytics import signals as signals_mod
 from tracker.capture import Camera, cpu_temp_c
 from tracker.detectors.headpose import outside_screen, screen_for
-from tracker.events import look_away_debouncer, presence_debouncer
+from tracker.events import Event, look_away_debouncer, presence_debouncer
 from tracker.pipeline import (EyePath, Pipeline, apply_opencv_threads, load_config, load_detectors,
                               split_detectors)
 from tracker.store import Store
@@ -87,8 +87,8 @@ class Tracker:
             # Fast path in its own thread (blinks need >= 15 fps). The face path starts
             # first so the eye path has a face box to work with.
             ecfg = self.cfg.get("detectors", {}).get("eyes", {})
-            self.eye_path = EyePath(self.camera, self.pipeline, eye_dets,
-                                    on_result=[self.signals.log_result] if self.signals else [],
+            eye_hooks = [self.handle_eye_result] + ([self.signals.log_result] if self.signals else [])
+            self.eye_path = EyePath(self.camera, self.pipeline, eye_dets, on_result=eye_hooks,
                                     max_box_age_s=ecfg.get("max_box_age_s", 0.5))
         self.pipeline.start(pcfg.get("fps", 10))
         if self.eye_path is not None:
@@ -144,17 +144,20 @@ class Tracker:
         self.log(f"{time.strftime('%H:%M:%S', time.localtime(session['started']))}  {event:<8}"
                  f" (state at start of session {session['id']})")
 
-    def _write(self, ev) -> int:
+    def _write(self, ev, refresh_session: bool = True) -> int:
         wall_ts = self.to_wall(ev.ts)
-        sid = self.session_id()
+        # Only the face path refreshes the session (and writes its snapshot); the eye path
+        # uses the id the face path last read, so two threads never race on a refresh.
+        sid = self.session_id() if refresh_session else self._session_id
         event_id = self.store.add_event(wall_ts, ev.source, ev.event, ev.value, ev.confidence, sid)
         with self._lock:
             self.events_written += 1
             if ev.event in ("present", "absent"):
                 self.last_event = ev.event
         where = f"session {sid}" if sid else "no session"
+        detail = f"{ev.value:.0f} ms" if ev.event == "blink" else f"conf {ev.confidence:.2f}"
         self.log(f"{time.strftime('%H:%M:%S', time.localtime(wall_ts))}  {ev.event:<9}"
-                 f" conf {ev.confidence:.2f}  ({where})")
+                 f" {detail}  ({where})")
         return event_id
 
     def _close_look_away(self, end_mono: float) -> None:
@@ -187,6 +190,14 @@ class Tracker:
                 self._open_away = (self._write(ev), ev.ts)
             elif ev is not None and ev.event == "look_back" and self._open_away:
                 self._close_look_away(ev.ts)
+
+    # --- per eye frame (eye path thread) -----------------------------------------
+    def handle_eye_result(self, result: dict) -> None:
+        """Writes `blink` events (value = duration in ms, ts = when the eyes closed)."""
+        b = (result["results"].get("blink") or {}).get("blink")
+        if b:
+            self._write(Event(ts=b["ts"], source="camera", event="blink",
+                              value=b["duration_ms"]), refresh_session=False)
 
     def stats(self) -> dict:
         with self._lock:
