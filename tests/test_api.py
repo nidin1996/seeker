@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from tracker.api import BOUNDARY, StreamState, create_app, draw_overlay, mjpeg_frames
+from tracker.store import Store
 
 
 class FakePipe:
@@ -114,28 +115,34 @@ def test_shutdown_hook_sets_flag_and_calls_previous_handler():
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
-def call_stream(client_host: str) -> int:
-    """Send GET /stream straight into the ASGI app and return the HTTP status."""
-    app = create_app()
+def call(app, path: str, client_host: str = "127.0.0.1", query: bytes = b""):
+    """Send one GET straight into the ASGI app (no server, no httpx). Returns (status, json)."""
+    import json
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-             "method": "GET", "scheme": "http", "path": "/stream", "raw_path": b"/stream",
-             "root_path": "", "query_string": b"", "headers": [],
+             "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(),
+             "root_path": "", "query_string": query, "headers": [],
              "client": (client_host, 50000), "server": ("127.0.0.1", 8000)}
-    status = {}
+    out = {"body": b""}
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def send(msg):
         if msg["type"] == "http.response.start":
-            status["code"] = msg["status"]
+            out["status"] = msg["status"]
+        elif msg["type"] == "http.response.body":
+            out["body"] += msg.get("body", b"")
 
     asyncio.run(app(scope, receive, send))
-    return status["code"]
+    return out["status"], (json.loads(out["body"]) if out["body"] else None)
 
 
-def test_stream_refuses_other_devices_on_the_network():
-    assert call_stream("192.168.1.42") == 403
+def call_stream(client_host: str, tmp_path) -> int:
+    return call(create_app(store=Store(tmp_path / "s.db")), "/stream", client_host)[0]
+
+
+def test_stream_refuses_other_devices_on_the_network(tmp_path):
+    assert call_stream("192.168.1.42", tmp_path) == 403
 
 
 def test_overlay_draws_box_on_client_copy_only():
@@ -167,3 +174,60 @@ def test_overlay_without_face_writes_label_and_no_box():
     blank = np.zeros((240, 320, 3), np.uint8)
     draw_overlay(blank, {})                   # no presence detector: draw nothing
     assert blank.max() == 0
+
+
+# --- /sessions ----------------------------------------------------------------
+def sessions_app(tmp_path):
+    store = Store(tmp_path / "api.db")
+    s1 = store.start_session("algebra", ts=1_000.0)["id"]
+    store.add_event(1_000.0, "camera", "present", session_id=s1)
+    store.add_event(1_100.0, "camera", "absent", session_id=s1)
+    store.stop_session(ts=1_600.0)
+    s2 = store.start_session("reading", ts=2_000.0)["id"]           # still open
+    store.add_event(2_000.0, "camera", "present", session_id=s2)
+    return create_app(store=store), s1, s2
+
+
+def test_sessions_list_newest_first_with_readable_times(tmp_path):
+    from datetime import datetime
+    app, s1, s2 = sessions_app(tmp_path)
+    status, body = call(app, "/sessions")
+    assert status == 200
+    assert [s["id"] for s in body] == [s2, s1]
+    old = body[1]
+    assert (old["topic"], old["open"], old["duration_s"], old["camera_events"]) == \
+           ("algebra", False, 600.0, 2)                           # markers not counted
+    assert old["started_at"] == datetime.fromtimestamp(1_000.0).strftime("%Y-%m-%d %H:%M:%S")
+    new = body[0]
+    assert new["open"] is True and new["ended"] is None and new["ended_at"] is None
+
+
+def test_sessions_limit(tmp_path):
+    app, s1, s2 = sessions_app(tmp_path)
+    status, body = call(app, "/sessions", query=b"limit=1")
+    assert status == 200 and [s["id"] for s in body] == [s2]
+
+
+def test_session_events_in_time_order(tmp_path):
+    app, s1, _ = sessions_app(tmp_path)
+    status, body = call(app, f"/sessions/{s1}/events")
+    assert status == 200
+    assert body["session"]["topic"] == "algebra"
+    assert [(e["source"], e["event"], e["value"]) for e in body["events"]] == [
+        ("session", "session_start", None), ("camera", "present", None),
+        ("camera", "absent", None), ("session", "session_end", 600.0)]
+    assert all(len(e["time"]) == 8 for e in body["events"])     # "HH:MM:SS"
+
+
+def test_unknown_or_invalid_session_id(tmp_path):
+    app, _, _ = sessions_app(tmp_path)
+    status, body = call(app, "/sessions/99/events")
+    assert status == 404 and body["detail"] == "session 99 not found"
+    assert call(app, "/sessions/abc/events")[0] == 422
+
+
+def test_session_data_is_private_to_the_pi(tmp_path):
+    app, s1, _ = sessions_app(tmp_path)
+    for path in ("/sessions", f"/sessions/{s1}/events", "/stream"):
+        assert call(app, path, client_host="192.168.1.42")[0] == 403, path
+    assert call(app, "/sessions", client_host="::1")[0] == 200   # IPv6 localhost is fine

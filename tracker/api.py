@@ -1,5 +1,8 @@
-"""HTTP API on the Pi. For now: GET /stream, a live MJPEG debug view of the 320x240 frame
-with the detector results (e.g. the face box) drawn on it.
+"""HTTP API on the Pi:
+  GET /stream                 live MJPEG debug view of the 320x240 frame + detector results
+  GET /sessions               sessions, newest first
+  GET /sessions/{id}/events   one session and its events in time order
+All of them answer only to localhost (the Pi itself and the VS Code/SSH tunnel).
 
 Run:  python -m tracker.main   (or: uvicorn tracker.api:app --host 127.0.0.1 --port 8000)
 Open (via VS Code port forwarding): http://localhost:8000/stream
@@ -12,14 +15,16 @@ import asyncio
 import signal
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from tracker.pipeline import load_config
+from tracker.store import Store
 
 BOUNDARY = "frame"
 # /stream is only served to connections from the Pi itself. VS Code port forwarding
@@ -121,9 +126,34 @@ async def mjpeg_frames(pipe, state: StreamState, request, fps: float, quality: i
         print(f"/stream: client disconnected ({n} watching)")
 
 
-def create_app(tracker_factory=None) -> FastAPI:
+def require_local(request: Request) -> None:
+    """Session data and the camera view are private to the Pi: anything that doesn't
+    arrive as a local connection (the Pi itself or the SSH/VS Code tunnel) gets 403."""
+    host = request.client.host if request.client else None
+    if host not in LOCAL_HOSTS:
+        raise HTTPException(status_code=403,
+                            detail="only available via localhost (VS Code / SSH tunnel)")
+
+
+def _local_time(ts: float | None, fmt: str = "%Y-%m-%d %H:%M:%S") -> str | None:
+    return None if ts is None else datetime.fromtimestamp(ts).strftime(fmt)
+
+
+def session_json(s: dict, store: Store) -> dict:
+    camera_events = sum(1 for e in store.events(s["id"]) if e["source"] != "session")
+    return {
+        "id": s["id"], "topic": s["topic"], "open": s["ended"] is None,
+        "started": s["started"], "started_at": _local_time(s["started"]),
+        "ended": s["ended"], "ended_at": _local_time(s["ended"]),
+        "duration_s": s["duration_s"], "camera_events": camera_events,
+    }
+
+
+def create_app(tracker_factory=None, store: Store | None = None) -> FastAPI:
     cfg = load_config()
     scfg = cfg.get("stream", {})
+    # The session endpoints read SQLite directly: they don't need the camera.
+    store = store or Store(cfg.get("store", {}).get("path", "data/seeker.db"))
     if tracker_factory is None:
         from tracker.main import Tracker  # imported here: tracker.main imports this module
         tracker_factory = Tracker
@@ -145,12 +175,8 @@ def create_app(tracker_factory=None) -> FastAPI:
 
     app = FastAPI(title="Seeker tracker", lifespan=lifespan)
 
-    @app.get("/stream")
+    @app.get("/stream", dependencies=[Depends(require_local)])
     async def stream(request: Request):
-        host = request.client.host if request.client else None
-        if host not in LOCAL_HOSTS:
-            raise HTTPException(status_code=403,
-                                detail="/stream is only available via localhost (VS Code port forwarding)")
         return StreamingResponse(
             mjpeg_frames(app.state.pipe, app.state.stream, request,
                          scfg.get("fps", 5), scfg.get("jpeg_quality", 70),
@@ -158,6 +184,22 @@ def create_app(tracker_factory=None) -> FastAPI:
             media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
             headers={"Cache-Control": "no-store"},
         )
+
+    # Plain `def` (not async): FastAPI runs these in worker threads, so a slow SQLite
+    # query can never hold up /stream.
+    @app.get("/sessions", dependencies=[Depends(require_local)])
+    def list_sessions(limit: int = 50):
+        return [session_json(s, store) for s in store.list_sessions(limit=max(1, min(limit, 1000)))]
+
+    @app.get("/sessions/{session_id}/events", dependencies=[Depends(require_local)])
+    def session_events(session_id: int):
+        s = store.get_session(session_id)
+        if s is None:
+            raise HTTPException(status_code=404, detail=f"session {session_id} not found")
+        events = [{"time": _local_time(e["ts"], "%H:%M:%S"), "ts": e["ts"], "source": e["source"],
+                   "event": e["event"], "value": e["value"], "confidence": e["confidence"]}
+                  for e in store.events(session_id)]
+        return {"session": session_json(s, store), "events": events}
 
     return app
 
