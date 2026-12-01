@@ -145,5 +145,6 @@ class EyesDetector:
             "baseline_progress": self.baseline.progress,
             # 12 eye points (frame pixels) for the /stream overlay only; never stored
             "points": pts[36:48].tolist(),
+            "frame_w": w,                              # so the overlay can scale the points
             "ms": (time.perf_counter() - t0) * 1000,
         }

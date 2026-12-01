@@ -83,7 +83,7 @@ def test_detector_fits_lbf_in_face_box_on_full_frame():
     assert fake.calls == [((480, 640), [[200, 120, 160, 190]])]
     assert out["ok"] and out["ear_left"] == pytest.approx(0.3) and out["ear_right"] == pytest.approx(0.3)
     assert out["ear"] == pytest.approx(0.3) and out["baseline"] is None
-    assert len(out["points"]) == 12 and out["ms"] >= 0
+    assert len(out["points"]) == 12 and out["frame_w"] == 640 and out["ms"] >= 0
 
 
 def test_detector_skips_without_face_box_and_on_failed_fit():
