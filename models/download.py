@@ -22,8 +22,15 @@ MODELS = {
                "face_detection_yunet/face_detection_yunet_2023mar.onnx",
         "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
     },
+    # Face Mesh landmarks (468 points, Google MediaPipe model, Apache-2.0). Used by
+    # tracker/detectors/eyes.py for EAR. Only the model file: OpenCV's cv2.dnn runs it
+    # (readNetFromTFLite); the mediapipe Python package is never installed. About 1.2 MB.
+    "face_landmark.tflite": {
+        "url": "https://storage.googleapis.com/mediapipe-assets/face_landmark.tflite",
+        "sha256": "1055cb9d4a9ca8b8c688902a3a5194311138ba256bcc94e336d8373a5f30c814",
+    },
     # Facemark LBF 68-point landmarks (the model OpenCV's Facemark docs use). Used by the
-    # "full" head-pose method (tracker/detectors/headpose.py). About 56 MB.
+    # "full" head-pose method (tracker/detectors/headpose.py), off by default. About 56 MB.
     "lbfmodel.yaml": {
         "url": "https://raw.githubusercontent.com/kurnianggoro/GSOC2017/master/data/lbfmodel.yaml",
         "sha256": "70dd8b1657c42d1595d6bd13d97d932877b3bed54a95d3c4733a0f740d1fd66b",
