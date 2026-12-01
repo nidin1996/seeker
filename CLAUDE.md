@@ -1,18 +1,16 @@
 # Seeker: ADHD attention tracker (Phase 2 of AI Learning Lab)
 
-I think I have ADHD. Seeker helps me see my own attention patterns (focus stretches, distraction, task-switching, hyperfocus, forgetting to drink) so I can understand them and build habits that work for me. It is a self-insight tool, **not a diagnosis**. Its data may be useful to bring to a doctor.
+I think I have ADHD. Seeker helps me see my own attention patterns (focus stretches, looking away, phone use, restlessness, hyperfocus, forgetting to drink) so I can understand them and build habits that work for me. It is a self-insight tool, **not a diagnosis**. Its data may be useful to bring to a doctor.
 
-Design principles that follow from this:
-- **Non-judgmental:** use neutral wording in reports and nudges ("you switched 14 times in 5 min", not "you were distracted"). Never score me as good or bad.
-- **Low friction:** it must work without me remembering to start or label things. Sessions can start automatically when I sit down.
+**Standalone:** Seeker runs entirely on a Raspberry Pi 4 with a USB webcam. It doesn't need the Mac or any other device: I view the dashboard from any browser on my home network.
+
+Design principles:
+- **Non-judgmental:** use neutral wording in reports and nudges ("45 min since your last sip", not "you forgot to drink"). Never score me as good or bad.
+- **Low friction:** it must work without me remembering to start or label things. Sessions start automatically when I sit down.
 - **Gentle nudges:** few, short, and easy to snooze. Too many alerts become noise I'll ignore.
 - **Hyperfocus counts too:** long stretches with no breaks and no water are a pattern to surface, not a success.
-
-Seeker logs **attention** and **water-drinking** during my work and study sessions using two sources:
-1. **Camera layer (Raspberry Pi 4):** a USB webcam watches my desk.
-2. **Activity layer (Mac):** a small agent on my Mac reads which apps are open, which one is in front, how many browser tabs are open, and how often I switch apps and tabs. It sends only these numbers and names (small JSON) to the Pi. **No screenshots or screen pixels are used anywhere.**
-
-The Pi combines both into events. For example, focused = eyes on the screen AND the front app/tab is study material AND I'm not switching constantly.
+- **Patterns over moments:** a single distracted minute means nothing. Reports show trends across days and times of day.
+- **Treat it as health data:** everything stays on the Pi. No cloud services, no third-party analytics, nothing sent outside my home network.
 
 I'm building this to learn, so explain *why* when you choose a model, threshold or library.
 
@@ -26,98 +24,146 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 ## Git: commit every changed file
 - **Always commit after changing files: one commit per file**, so each file's history stays readable and easy to revert.
 - Message: `<file>: <what changed>` in the imperative, e.g. `tracker/capture.py: grab one frame into RAM`. Add a body that explains *why* when it isn't obvious.
-- Check `git status` first and stage only that file (`git add <file>`), never `git add -A`. Never commit the venv, `.env`, images or generated reports (see `.gitignore`).
+- Check `git status` first and stage only that file (`git add <file>`), never `git add -A`. Never commit the venv, `.env`, images, model files, generated reports or the SQLite database (see `.gitignore`).
 - If a change only makes sense with another file (e.g. a module and its test), say so and commit them together.
 - **Don't push**: I push myself (`git push`).
 - **Edit CLAUDE.md here on the Pi** (or tell Claude what to change). Pasting in a copy from elsewhere overwrites rules added in between.
 
 ## Environment
 - Project folder on the Pi: `~/seeker`
-- I develop over **VS Code Remote-SSH** from my Mac. Claude Code runs on the Pi inside that VS Code window.
+- I develop over **VS Code Remote-SSH** from my Mac. Claude Code runs on the Pi inside that VS Code window. The Mac is only my editor; Seeker never depends on it.
 - Python virtual environment **`.seeker`** at `~/seeker/.seeker`: activate with `source ~/seeker/.seeker/bin/activate`. If it isn't there, run `which python` / ask me; don't create a new venv.
-- Install with `pip` inside that venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`** (contrib adds `cv2.face` Facemark, a candidate for gaze/drowsy). Never add `opencv-python` or `opencv-python-headless`: they all install into the same `cv2/` folder and break each other.
+- Install with `pip` inside that venv only, from `requirements.txt` (exact versions in `requirements.lock`). **The only OpenCV package is `opencv-contrib-python==5.1.0.95`**: the contrib build provides `cv2.face` (Facemark LBF). Never add `opencv-python` or `opencv-python-headless`: they all install into the same `cv2/` folder and break each other.
+- **MediaPipe is not used:** it doesn't run on this Pi. Don't suggest or install it.
+- Model files live in `models/` (gitignored). `models/README.md` lists each file, its source URL, size and SHA256; `scripts/get_models.sh` downloads them.
 - No monitor on the Pi: never call `cv2.imshow` or open GUI windows. Debug views go through the MJPEG stream. VS Code forwards the port, so I open `http://localhost:8000/stream` on the Mac.
 - Don't run `sudo` or apt installs without asking me first.
-- **MediaPipe does not run on this Pi 4.** Every mediapipe wheel for Python 3.13 on ARM (1.0.0–1.2.3) is built with AES CPU instructions; the Pi 4's Cortex-A72 has none, so it crashes with `compiled with aes enabled`. `import mediapipe` works, but creating any detector crashes. Use OpenCV models (`cv2.FaceDetectorYN`, `cv2.face` Facemark) or NCNN instead, and ask me before choosing a replacement for a MediaPipe model.
-- **Model files are not committed.** `python -m models.download` fetches them into `models/` (pinned URL + SHA-256). Every detector raises a clear error pointing to that command if its model is missing.
 
 ## Image pipeline rules: in memory only, low RAM
 The Pi has limited memory and nothing image-like may touch the disk.
-- **Never save frames**: no `cv2.imwrite`, no video files, no temp files, no pickling frames. Frames exist only as numpy arrays in RAM.
+- **Never save frames**: no `cv2.imwrite`, no video files, no temp files, no pickling frames or face crops. Frames exist only as numpy arrays in RAM.
 - **One frame slot, not a queue:** the capture thread overwrites a single "latest frame" slot. If processing is slow, frames are dropped and never pile up in memory.
-- **Small frames:** capture 640x480, then downscale to 320x240 (or smaller) before models when it's accurate enough. Use grayscale where a model allows it.
+- **Small frames:** capture at the resolution chosen in Study 1, then downscale for each model to the smallest size that is still accurate enough. Use grayscale where a model allows it.
 - **Reuse buffers:** preallocate arrays and use `dst=` arguments (`cv2.resize(src, size, dst=buf)`) in the hot loop. Don't build new lists of frames.
 - **Load each model once** at startup, and only the detectors enabled in `config.yaml`.
+- **Run heavy models less often:** each detector has an `every_n_frames` setting in `config.yaml`. Landmarks run only when a face is present; sip detection runs only when a bottle or cup is visible.
 - The MJPEG debug stream encodes in memory (`cv2.imencode`) and only while a client is connected.
 - **Measure every step:** report process RSS (`psutil`) and `free -m` before and after. RSS must not grow over a 5-minute run (no leaks).
 - Budget: processing 5–10 fps, CPU under about 70%, temperature under 75 °C (`vcgencmd measure_temp`).
-- **OpenCV threads:** `pipeline.opencv_threads: 1` in `config.yaml`. With 4 threads YuNet is 30% faster but costs 2.6x the CPU; at 10 fps one thread fits easily. Raise it only if p95 processing time nears `1000/fps` ms (see `analytics/README.md`).
 
 ## Memory caps
-Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing all libraries (cv2, numpy, ncnn, fastapi, uvicorn, yaml, psutil) costs about 90 MB RSS (mediapipe removed). Camera + pipeline without detectors: about 66 MB RSS. With presence (YuNet): about 79 MB RSS (+5.5 MB model, +7 MB DNN working memory after the first frames).
+Measured baseline (Pi 4, 7.8 GB): about 5.8 GB available at idle, 2 GB swap unused. Importing the base libraries (cv2, numpy, ncnn, fastapi, psutil) costs about 136 MB RSS. Camera + pipeline without detectors: about 66 MB RSS.
 - **Tracker process (`tracker.main`): target RSS ≤ 512 MB, hard cap 1 GB.** Leaves ≥ 4.5 GB for the OS, VS Code Remote server and page cache.
 - **API process (`uvicorn tracker.api:app`), if run separately: RSS ≤ 256 MB.**
 - **Leak rule:** after 60 s warm-up, RSS may grow by at most 20 MB over a 5-minute run. Anything more is a leak to fix, not to cap.
 - **No swap:** swap used must stay at 0 during a run (`free -m`). Swapping means we're over budget.
 - **Enforce the hard cap** when running as a service: systemd `MemoryHigh=768M` and `MemoryMax=1G`. In code, `--stats` warns when RSS > 512 MB.
 - **Analytics buffers count too:** the in-memory `signals` batch (flushed every 5 s) must stay small, a few MB at most.
-- Rough per-item costs to budget with: 640x480 BGR frame ≈ 0.9 MB, 320x240 ≈ 0.23 MB; each model must be measured (RSS before/after load) when it's added.
+- Rough per-item costs to budget with: 640x480 BGR frame ≈ 0.9 MB, 320x240 ≈ 0.23 MB. Each model must be measured (RSS before/after load) when it's added and recorded in `models/README.md`.
+
+## Camera detectors (no MediaPipe)
+| detector | model / method | outputs (signals) | events |
+|---|---|---|---|
+| `presence.py` | YuNet (`cv2.FaceDetectorYN`, ~0.3 MB ONNX) | face box, confidence, 5 points (eyes, nose, mouth corners) | `present`, `absent` |
+| `headpose.py` | **baseline:** geometry of YuNet's 5 points → yaw, roll, rough pitch. **full:** Facemark LBF 68 points (`cv2.face`, ~54 MB) + `cv2.solvePnP` → yaw, pitch, roll | yaw, pitch, roll, which method | `look_away` |
+| `drowsy.py` | eye aspect ratio (EAR) from the LBF eye points (shares the LBF result) | EAR, blinks/min | `drowsy` |
+| `objects.py` | YOLO-nano (NCNN) for bottle, cup, cell phone, every Nth frame | class confidences, boxes | `phone` |
+| `pose.py` | YOLO-nano-pose (NCNN): 17 keypoints (nose, eyes, ears, shoulders, wrists…) | keypoints, movement energy | `restless` |
+| `drinking.py` | bottle/cup box (objects) + wrist-to-nose distance (pose) | wrist–nose distance | `sip` |
+
+Each detector exposes `process(frame, ts, ctx) -> dict`, where `ctx` holds results from detectors that already ran this frame (e.g. the face box). It holds its own model and keeps no global state. The baseline vs full head-pose choice is a `config.yaml` setting decided by Study 2 numbers.
 
 ## Architecture
 ```
 ~/seeker/
   .seeker/              # venv (don't touch)
-  tracker/              # runs on the Pi
-    capture.py          # camera thread -> single latest-frame slot, fps limit
-    pipeline.py         # pulls latest frame, resizes into reused buffers, runs detectors
-    detectors/
-      presence.py       # face at desk (OpenCV YuNet, cv2.FaceDetectorYN)
-      gaze.py           # head pose -> looking at screen (Face Mesh + solvePnP)
-      drowsy.py         # eye aspect ratio (shares Face Mesh with gaze)
-      objects.py        # one YOLO-nano pass for bottle/cup/phone (NCNN), every Nth frame
-      drinking.py       # bottle/cup near mouth + hand-to-mouth (objects + MediaPipe Hands)
+  models/               # model files (gitignored) + README.md (source, size, SHA256, RSS cost)
+  scripts/get_models.sh # downloads the models
+  tracker/              # everything runs on the Pi
+    capture.py          # camera thread -> single latest-frame slot, fps limit, camera controls
+    pipeline.py         # pulls latest frame, resizes into reused buffers, runs detectors in order
+    detectors/          # presence, headpose, drowsy, objects, pose, drinking (see table)
     events.py           # debounce signals into events
-    fusion.py           # combine camera events + Mac activity events
+    fusion.py           # combine detector events: focus, hyperfocus, breaks
     store.py            # SQLite: events(ts, session_id, source, event, value, confidence)
-    sessions.py         # start/stop study sessions
-    api.py              # FastAPI: /stream, /activity (POST), /sessions, /summary
+    sessions.py         # automatic desk sessions from presence (optional manual intent)
+    patterns.py         # attention patterns per session/day (see Attention patterns)
+    nudges.py           # nudge rules, rate limit, snooze, quiet hours, outputs
+    api.py              # FastAPI: /, /stream, /sessions, /summary, /patterns, /nudges, /snooze, /analytics
+    web/                # dashboard page (plain HTML + JS), served by api.py
     main.py
-  analytics/            # how well does detection work? (numbers only, see Analytics section)
-    README.md           # how to run each analytics tool + latest measured results
+  analytics/            # numbers only, see Studies
+    README.md           # how to run each tool + links to each study's results
     camera_warmup.py    # camera start-up timing: open, first frame, exposure settled (N rounds)
     signals.py          # per-frame numeric log: confidences, angles, EAR, latency, fps, RSS, temp
-    labels.py           # ground truth: hotkey labeller in the terminal
+    image_quality.py    # in-memory frame stats: brightness, clipping, sharpness, noise
+    labels.py           # optional ground truth: hotkey labeller in the terminal
     protocol.py         # scripted test runs: tells me what to do and when = automatic ground truth
+    protocols/          # one YAML script per protocol
     metrics.py          # precision/recall/F1, per-second accuracy, latency, false alarms/hour
     tune.py             # replay logged signals with other thresholds (no camera needed)
     report.py           # HTML report + metrics.json per run, appends to history.csv
+    studies/
+      01_camera_config/ # Study 1: README.md (question, method, results, decision), sweep.py, results.csv
+      02_detection/     # Study 2: README.md (question, method, results per detector, decision)
     reports/            # generated reports (gitignored except history.csv)
-  mac_agent/            # runs on the MAC, not the Pi (Claude writes it, I run it on the Mac)
-    agent.py            # main loop: collect activity, classify, POST JSON to the Pi
-    apps.py             # open apps (NSWorkspace), front app, app-switch events
-    browsers.py         # tab count, active tab title + domain, tab switches (AppleScript)
-    classify.py         # app/domain/title keyword rules -> study | distraction | neutral
-    config.yaml
-  models/               # downloaded model files (gitignored)
-    download.py         # python -m models.download: pinned URLs + SHA-256 check
-  config.yaml           # Pi thresholds, fps, enabled detectors
+  config.yaml           # camera settings, detector settings, thresholds, session + nudge settings
   tests/                # pytest with synthetic arrays or fake timestamps, no stored images
     README.md           # every test explained + latest pytest results (update when tests change)
   pytest.ini            # puts the project root on the import path for tests
   requirements.txt      # Pi packages; requirements.lock = exact versions (pip freeze)
 ```
-Each detector exposes `process(frame, ts) -> dict`, holds its model, and keeps no global state.
 
-## Analytics: measuring detection quality
-Every detector must be measurable. Analytics stores **numbers only**: no frames, crops or thumbnails, and reports contain no camera images.
+## Sessions (automatic)
+- A session **starts automatically** after I've been `present` for 30 s and **ends** after I've been `absent` for 15 min (both in `config.yaml`). Shorter absences are breaks inside the session.
+- Optional: `python -m tracker.sessions intent "<what I want to do>"`, or a field on the dashboard, attaches an intention to the current session. Never required.
 
-**What gets logged (`signals` table, SQLite):** per processed frame: `ts, session_id, detector, value` (e.g. face confidence, yaw, pitch, EAR, box distance to mouth), `latency_ms`, plus health every 10 s: `fps, dropped_frames, rss_mb, cpu_pct, temp_c`. Rows are buffered in memory and written in batches every 5 s. Signals older than 14 days are deleted.
+## Attention patterns (what Seeker reports to me)
+`patterns.py` turns events into these numbers per session, per day and per time of day. Wording stays neutral and descriptive.
+| pattern | how it's measured |
+|---|---|
+| focus stretches | count, median and longest `focus` duration |
+| time to refocus | median time from `focus_end` to the next `focus_start` |
+| looking away | `look_away` count per hour and median length |
+| phone | `phone` count per hour and total minutes |
+| restlessness | `restless` minutes per hour |
+| breaks | number and length of `break`s; longest stretch without one |
+| hyperfocus | number and length of `hyperfocus` episodes |
+| water | sips per hour, longest gap without a sip |
+| tiredness | `drowsy` count and blinks/min trend |
+| time of day | the above per hour of day, to see when focus comes easiest |
 
-**Ground truth (`labels` table):**
-- `protocol.py` runs scripted tests, e.g. "sit 60 s → leave for 30 s → return → look at lap 10 s → take 3 sips". It announces each action in the terminal (and with `say` on the Mac if available) and writes the true timeline itself.
-- `labels.py` is a hotkey labeller for real sessions: `a` away/back, `l` look-away start/end, `s` sip, `p` phone, `d` distraction on the Mac.
+The daily summary compares with my own 7-day median, never with a "normal" or ideal value.
 
-**Metrics (`metrics.py`), per detector:**
+## Nudges
+- Types (each can be switched off in `config.yaml`): **water** (no sip for 45 min), **hyperfocus break** (`hyperfocus` started), **phone** (phone in view for 10 min in a session, off by default).
+- **At most 3 nudges per hour**, at least 15 min apart; one short line, neutral wording, e.g. "45 min since your last sip."
+- **Outputs, all on the Pi's own network:**
+  - the dashboard at `http://<pi>.local:8000/` shows the nudge and uses browser notifications, on any device where the page is open
+  - optional: a sound from a speaker on the Pi (`aplay`), or an LED/buzzer on a GPIO pin. Configured in `config.yaml`, off by default.
+- **Snooze** 30 min with one click on the dashboard (via `POST /snooze`), plus **quiet hours** in config.
+- Log every nudge and whether I snoozed it, so we can see which nudges help.
+
+## Studies
+Two separate studies, each with its own folder in `analytics/studies/` and a `README.md` written like a short lab report: **question, setup, method, results (tables/charts), decision, open issues**. Update the README whenever new results come in. Results are numbers only, never images.
+
+### Study 1: Camera recording config (`01_camera_config/`)
+**Question:** which camera settings give the most reliable face detection and landmarks within the Pi's CPU/RAM budget, in my real lighting?
+- **Variables:** capture resolution and pixel format (MJPG vs YUYV), capture fps, auto vs manual exposure, exposure time, gain, brightness, white balance, buffer size, the processing resolution fed to each model, and lighting condition (daylight, evening lamp, dim).
+- **Image-quality metrics** (in memory, from `image_quality.py`): mean brightness, % clipped pixels (dark/bright), sharpness (variance of the Laplacian on the face region), temporal noise (pixel std over 1 s while I sit still).
+- **Detection metrics:** face detection rate while I'm known to be present, mean YuNet confidence, landmark jitter (std of the 5 points while I sit still), head-pose angle jitter.
+- **Cost metrics:** achieved fps, frame interval jitter, warm-up time (`camera_warmup.py`), CPU %, RSS, temperature.
+- **Method:** `sweep.py` reads candidate configs from `candidates.yaml` (only modes the camera reports via `v4l2-ctl --list-formats-ext`), runs each for a fixed time with a short protocol (sit still facing screen → turn head left/right → lean back), and writes one row per config × lighting to `results.csv`.
+- **Decision rule:** drop configs that miss the budget (fps < 5, CPU > 70%, RSS over cap, temp > 75 °C), then rank by face detection rate, then landmark jitter, then CPU. The winner goes into `config.yaml` (`camera:` block) only after my OK. Re-check briefly whenever a heavy model is added.
+
+### Study 2: Detection quality (`02_detection/`)
+**Question:** how well does each detector (and the fusion rules) match what really happened, and which thresholds work best?
+- **Logged signals (`signals` table, SQLite):** per processed frame: `ts, session_id, detector, value` (e.g. face confidence, yaw, pitch, EAR, wrist–nose distance, movement energy), `latency_ms`, plus health every 10 s: `fps, dropped_frames, rss_mb, cpu_pct, temp_c`. Rows are buffered in memory and written in batches every 5 s. Signals older than 14 days are deleted.
+- **Ground truth (`labels` table):**
+  - `protocol.py` is the main source: it runs scripted tests, e.g. "sit 60 s → leave 30 s → return → look at lap 10 s → hold phone 20 s → take 3 sips". It announces each action in the terminal (and with `espeak`/`aplay` on the Pi if a speaker is attached) and writes the true timeline itself.
+  - `labels.py` is **optional**: a hotkey labeller for real sessions (`a` away/back, `l` look-away start/end, `s` sip, `p` phone, `r` restless). Nothing may depend on me labelling.
+- **Metrics (`metrics.py`), per detector:**
+
 | metric | what it tells me |
 |---|---|
 | precision / recall / F1 (event level, ±3 s tolerance) | does it catch real events and avoid fake ones? |
@@ -125,73 +171,42 @@ Every detector must be measurable. Analytics stores **numbers only**: no frames,
 | detection latency (median, p95) | how long after the real event it reacts |
 | false alarms per hour | how annoying the nudges would be |
 | signal stats (mean, spread, % frames with no face) | is the raw signal stable? lighting problems? |
+| head pose: baseline vs full method | is the 54 MB LBF model worth its cost? |
 | fps, processing ms p50/p95, RSS, temperature | is the Pi keeping up? |
-| activity layer: `category` accuracy vs my labels | is the study/distraction classifier right? |
-| activity layer: counted vs real app/tab switches | does the agent catch every switch (poll interval fast enough)? |
-| activity layer: open apps / tabs vs reality | are app and tab counts correct per browser? |
 
-**Reports (`report.py`):** `python -m analytics.report <session_id>` writes `analytics/reports/<date>_<session>.html` (charts as inline SVG generated in memory, plus a signal timeline with labels and events overlaid) and `metrics.json`. It appends one row to `analytics/reports/history.csv` with git commit, config hash and the main metrics, so I can see whether a change made things better or worse.
-
-**Tuning (`tune.py`):** replays the logged signals with a grid of thresholds and shows the F1/latency trade-off, so I can tune without re-recording. Suggests config values but never writes them without my OK.
-
-Also served at `GET /analytics/{session_id}` on the Pi.
-
-## Activity layer contract (Mac -> Pi)
-**How the Mac agent collects data (no screenshots):**
-- Open apps: `NSWorkspace.sharedWorkspace().runningApplications()` with a regular activation policy (pyobjc). No special permission needed.
-- Front app and app switches: listen for `NSWorkspaceDidActivateApplicationNotification`, which is event-driven so no switch is missed.
-- Browser tabs: AppleScript via `osascript`, polled every 2 s, only for browsers that are running:
-  - Safari, Google Chrome, Brave, Microsoft Edge, Arc: tab count per window, active tab title and URL
-  - Firefox has no AppleScript tab support: report `tabs: null` and use the window title only
-  - needs the macOS **Automation** permission per browser (System Settings → Privacy & Security → Automation)
-- A tab switch = the active tab of the front browser window changed between polls.
-- Privacy: send the **domain only** (e.g. `wikipedia.org`), never the full URL or page content; titles at most 200 characters, and the title can be switched off in config.
-
-**Transport: SSH tunnel, nothing open on the network.** The Pi API listens on `127.0.0.1:8000` only. On the Mac, an always-on SSH tunnel (`ssh -N -L 8000:localhost:8000 <pi>`, kept alive by `launchd`) forwards `localhost:8000` to the Pi, so the agent posts to `http://localhost:8000/activity` on the Mac. Encrypted, and only your SSH key gets in.
-
-**Payload**, sent to `POST http://localhost:8000/activity` (through the tunnel) every 5 s and immediately on an app switch:
-```json
-{"ts": 1764512345.2,
- "front_app": "Safari", "front_title": "Backpropagation - Wikipedia", "front_domain": "wikipedia.org",
- "open_apps": 9, "open_tabs": {"Safari": 14, "Google Chrome": 6},
- "app_switches": 3, "tab_switches": 7,
- "category": "study", "confidence": 0.8}
-```
-- `app_switches` / `tab_switches` = counts since the previous payload.
-- `category` is one of `study | distraction | neutral | unknown`, decided on the Mac from rules in `mac_agent/config.yaml` (app names, domains, title keywords).
-- If the Pi is unreachable, the agent keeps at most 100 payloads in memory and drops the oldest. Nothing is written to disk.
-
-## Sessions
-- **Store:** SQLite `data/seeker.db` (`store.path` in config.yaml), tables `sessions(id, topic, started, ended, started_by, ended_by)` and `events`. Times are Unix seconds. At most one open session (enforced by the database).
-- **Automatic sessions (camera + Mac):** start when I'm at the desk (camera `present`) AND the Mac is in use, for 60 s; end when `absent` OR Mac idle for more than 5 min. Camera part first, Mac part when the Mac agent exists. `started_by` / `ended_by` record `camera`, `mac` or `manual`.
-- **Manual overrides:** `python -m tracker.sessions start <topic>` / `stop` always work, with or without the tracker running.
-- **Events outside a session** are stored with `session_id` NULL.
-- **Session start snapshot:** the first event of every session is the camera's current confirmed state (`present`/`absent`) at the start time; if the camera hasn't confirmed a state yet, the first real event follows when it does.
-- **Private to the Pi:** session data is only served to localhost (programs on the Pi and my own SSH/VS Code tunnel); any other client gets 403. Never sent anywhere else.
+- **Reports (`report.py`):** `python -m analytics.report <session_id>` writes `analytics/reports/<date>_<session>.html` (charts as inline SVG generated in memory, plus a signal timeline with labels and events overlaid) and `metrics.json`. It appends one row to `analytics/reports/history.csv` with git commit, config hash and the main metrics. Also served at `GET /analytics/{session_id}`.
+- **Tuning (`tune.py`):** replays the logged signals with a grid of thresholds and shows the F1/latency trade-off, so I can tune without re-recording. Suggests config values but never writes them without my OK.
 
 ## Commands
 - Activate: `source ~/seeker/.seeker/bin/activate`
+- Models: `bash scripts/get_models.sh`
 - Tracker: `python -m tracker.main`
-- API: `uvicorn tracker.api:app --host 127.0.0.1 --port 8000` (localhost only; reach it through the VS Code / SSH tunnel)
-- Sessions: `python -m tracker.sessions start <topic>` / `python -m tracker.sessions stop`
+- API + dashboard: `uvicorn tracker.api:app --host 0.0.0.0 --port 8000`
 - Tests: `pytest -q`
 - Memory: `free -m` and the RSS printout from `tracker.main --stats`
+- Study 1 sweep: `python -m analytics.studies.01_camera_config.sweep --lighting <daylight|lamp|dim>`
+- Report: `python -m analytics.report <session_id>`
 
 ## Events (contract for the dashboard and Phase 3)
 | source | event | value | meaning |
 |---|---|---|---|
 | camera | `present` / `absent` | – | face in frame for >= 3 s / gone for >= 10 s |
-| camera | `look_away` | duration s | head pose outside screen range for >= 5 s |
+| camera | `look_away` | duration s | head pose outside the calibrated screen range for >= 5 s |
 | camera | `drowsy` | EAR | eye aspect ratio below threshold for >= 2 s |
 | camera | `phone` | duration s | phone visible for >= 3 s |
+| camera | `restless` | duration s | upper-body movement energy above threshold for >= 30 s |
 | camera | `sip` | – | one drinking motion (cooldown 20 s) |
-| activity | `category` | category | front app/tab category changed |
-| activity | `app_switch` / `tab_switch` | to app / to domain | one switch |
-| activity | `switching_burst` | switches/min | more than N switches in 60 s (N in config.yaml) |
-| fusion | `focus_start` / `focus_end` | duration s | looking at screen AND category = study AND no switching_burst |
+| session | `session_start` / `session_end` | duration s | automatic, see Sessions |
+| session | `break_start` / `break_end` | duration s | absent >= 3 min (config) inside a session |
+| fusion | `focus_start` / `focus_end` | duration s | present AND looking at screen AND no phone, for >= 60 s |
 | fusion | `hyperfocus` | duration s | present for > 90 min (config) with no break and no sip |
+| nudge | `nudge` / `nudge_snoozed` | nudge type | a nudge was shown / I snoozed it |
 
 Don't rename or remove events without updating this table.
 
 ## Definition of done (Phase 2)
-On a 1-hour labelled session, the analytics report shows: presence F1 >= 0.95, look-away F1 >= 0.85, sip recall >= 0.9 with <= 2 false sips/hour, activity category accuracy >= 0.85, switch-count recall >= 0.95, RSS flat and fps >= 5. No image is ever written to disk on either machine.
+- **Study 1:** README has results for all three lighting conditions and the chosen camera config is in `config.yaml`.
+- **Study 2:** on scripted protocol runs plus one normal 1-hour session, the report shows presence F1 >= 0.95, look-away F1 >= 0.85, phone F1 >= 0.85, drowsy precision >= 0.9, sip recall >= 0.9 with <= 2 false sips/hour, restless F1 >= 0.75. README records the decision on baseline vs full head pose.
+- With all detectors on: RSS flat and within the cap, no swap, fps >= 5.
+- Sessions start and end without any command from me, nudges stay within the rate limit, and the daily patterns summary works on the dashboard.
+- No image is ever written to disk.
