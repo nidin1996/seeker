@@ -3,7 +3,7 @@
     python -m analytics.report              # latest protocol run
     python -m analytics.report <session_id>
 
-Scores every detector the session has labels for (presence and/or look_away). Writes
+Scores every detector the session has labels for (presence, look_away, blink). Writes
 analytics/reports/<date>_<session>_<protocol>.html (gitignored) and appends one row per
 scored detector to analytics/reports/history.csv (committed), so runs can be compared.
 
@@ -26,7 +26,8 @@ REPORTS_DIR = PROJECT_ROOT / "analytics" / "reports"
 HISTORY_FIELDS = ["date", "git_commit", "profile", "config_hash", "session_id", "protocol", "detector",
                   "precision", "recall", "f1", "offset_median_s", "latency_median_s", "latency_p95_s",
                   "false_alarms_per_h", "fps_mean", "cpu_mean", "rss_max_mb", "temp_max_c",
-                  "jitter_yaw_deg", "jitter_pitch_deg", "jitter_roll_deg", "duration_error_median_s"]
+                  "jitter_yaw_deg", "jitter_pitch_deg", "jitter_roll_deg", "duration_error_median_s",
+                  "rate_error_per_min"]
 MAX_POINTS = 2000
 LABEL_CLASS = {"present": "lab-present", "absent": "lab-absent", "look_away": "lab-away", "still": "lab-still"}
 
@@ -67,6 +68,7 @@ def timeline_svg(data: SessionData, scores, width: int = 1000, screen: dict | No
     scores = [scores] if isinstance(scores, dict) else scores
     angles = data.angles or {}
     has_angles = bool(angles.get("yaw"))
+    has_ear = bool(data.ear)
     t0 = data.session["started"]
     t1 = data.session["ended"] or max([t0 + 1] + [b for _, _, b in data.labels] + [p[0] for p in data.signal])
     left, right = 70, 15
@@ -74,13 +76,16 @@ def timeline_svg(data: SessionData, scores, width: int = 1000, screen: dict | No
     x = lambda ts: left + (ts - t0) / span * (width - left - right)
     y_exp, y_lab, y_sig, sig_h = 28, 44, 92, 80
     y_ang, ang_h = (y_sig + sig_h + 22, 110) if has_angles else (None, 0)
-    y_det = y_sig + sig_h + 14 + (ang_h + 22 if has_angles else 0)
+    y_ear, ear_h = ((y_ang + ang_h if has_angles else y_sig + sig_h) + 22, 90) if has_ear else (None, 0)
+    y_det = y_sig + sig_h + 14 + (ang_h + 22 if has_angles else 0) + (ear_h + 22 if has_ear else 0)
     y_axis = y_det + 28
     out = [f'<svg viewBox="0 0 {width} {y_axis + 20}" width="100%" role="img" '
            f'aria-label="Timeline: truth labels, signals and events" class="timeline">']
     rows = [(y_exp + 4, "expected"), (y_lab + 12, "truth"), (y_sig + sig_h / 2, "face conf."), (y_det + 4, "detected")]
     if has_angles:
         rows.append((y_ang + ang_h / 2, "head °"))
+    if has_ear:
+        rows.append((y_ear + ear_h / 2, "EAR"))
     for yy, text in rows:
         out.append(f'<text x="{left - 8}" y="{yy:.0f}" class="row" text-anchor="end">{text}</text>')
     # truth labels
@@ -88,6 +93,10 @@ def timeline_svg(data: SessionData, scores, width: int = 1000, screen: dict | No
         out.append(f'<rect class="{LABEL_CLASS.get(label, "lab-other")}" x="{x(a):.1f}" y="{y_lab}" '
                    f'width="{max(x(b) - x(a), 0.5):.1f}" height="22"><title>{html.escape(label)} '
                    f'{_hms(a)}-{_hms(b)} ({b - a:.0f} s)</title></rect>')
+    # instant labels (blink protocol beeps): thin ticks on the truth row
+    for label, ts in data.instants or []:
+        out.append(f'<line class="beep" x1="{x(ts):.1f}" x2="{x(ts):.1f}" y1="{y_lab - 2}" y2="{y_lab + 24}">'
+                   f'<title>{html.escape(label)} beep {_hms(ts)}</title></line>')
     # face confidence 0..1 (gaps = no face)
     out.append(f'<rect class="sig-bg" x="{left}" y="{y_sig}" width="{width - left - right}" height="{sig_h}"/>')
     out += _lines(data.signal, x, lambda v: y_sig + sig_h - v * sig_h, "sig", len(data.signal))
@@ -111,6 +120,13 @@ def timeline_svg(data: SessionData, scores, width: int = 1000, screen: dict | No
             out += _lines(angles["yaw_full"], x, y_of, "ang-yaw-full", len(angles["yaw_full"]), peak)
         for v in (-90, 0, 90):
             out.append(f'<text x="{left - 8}" y="{y_of(v) + 3:.0f}" class="tick" text-anchor="end">{v:+d}</text>')
+    # EAR (mean of both eyes) 0..0.4; thinning keeps each bucket's minimum so blinks stay visible
+    if has_ear:
+        y_of = lambda v: y_ear + ear_h - max(0.0, min(0.4, v)) / 0.4 * ear_h
+        out.append(f'<rect class="sig-bg" x="{left}" y="{y_ear}" width="{width - left - right}" height="{ear_h}"/>')
+        out += _lines(data.ear, x, y_of, "ear", len(data.ear), lambda b: min(b, key=lambda p: p[1]))
+        for v in (0, 0.2, 0.4):
+            out.append(f'<text x="{left - 8}" y="{y_of(v) + 3:.0f}" class="tick" text-anchor="end">{v:g}</text>')
     # expected events: matched / missed; detected: matched / false alarms / snapshot
     for s in [s for s in scores if not s.get("replayed")]:   # replayed comparisons: table only
         for m in s["matched"]:
@@ -152,11 +168,11 @@ def _dot(x: float, y: float, cls: str, title: str) -> str:
 CSS = """
 :root { --bg:#fff; --fg:#1d1d1f; --muted:#6e6e73; --line:#d2d2d7; --card:#f5f5f7;
         --present:#9bd3ae; --absent:#c7c7cc; --away:#f2b6a0; --still:#a9c8f5; --other:#f6d58e;
-        --sig:#2f6fdf; --yaw:#c2410c; --pitch:#7c3aed; --ok:#2e9e5b; --bad:#d93a3a; }
+        --sig:#2f6fdf; --yaw:#c2410c; --pitch:#7c3aed; --ok:#2e9e5b; --bad:#d93a3a; --ear:#0e7490; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#161618; --fg:#f2f2f4; --muted:#a1a1a6; --line:#3a3a3e; --card:#222226;
           --present:#2f6b45; --absent:#55555a; --away:#8a4a35; --still:#34507a; --other:#7a6532;
-          --sig:#6ea1ff; --yaw:#fb923c; --pitch:#b794f6; --ok:#4cc27e; --bad:#ff6b6b; } }
+          --sig:#6ea1ff; --yaw:#fb923c; --pitch:#b794f6; --ok:#4cc27e; --bad:#ff6b6b; --ear:#22d3ee; } }
 body { margin:0; padding:24px 16px; background:var(--bg); color:var(--fg);
        font:14px/1.5 -apple-system, system-ui, sans-serif; }
 main { max-width:1040px; margin:0 auto; }
@@ -173,6 +189,7 @@ th:first-child, td:first-child { text-align:left; } th { color:var(--muted); fon
 .lab-still { fill:var(--still); } .lab-other { fill:var(--other); }
 .sig-bg { fill:var(--card); } .sig { fill:none; stroke:var(--sig); stroke-width:1.2; }
 .ang-yaw { fill:none; stroke:var(--yaw); stroke-width:1.2; } .ang-pitch { fill:none; stroke:var(--pitch); stroke-width:1.2; }
+.ear { fill:none; stroke:var(--ear); stroke-width:1; } .beep { stroke:var(--fg, #444); stroke-width:1; opacity:.6; }
 .ang-yaw-full { fill:none; stroke:var(--yaw); stroke-width:1.2; stroke-dasharray:4 3; }
 .scr-yaw { fill:var(--yaw); opacity:.12; } .scr-pitch { fill:var(--pitch); opacity:.12; }
 .grid { stroke:var(--line); stroke-dasharray:2 3; }
@@ -203,6 +220,12 @@ def _detector_section(s: dict) -> str:
             f"<th>false alarms / h</th></tr>{rows}</table></div>"
             + ("<ul>" + "".join(f"<li>{i}</li>" for i in issues) + "</ul>" if issues
                else "<p>No misses, no false alarms.</p>"))
+    if s["detector"] == "blink" and s.get("window"):
+        part += (f"<p>Blink rate in the beep step: true {_f(s['true_rate_per_min'], 1)}/min, detected "
+                 f"{_f(s['detected_rate_per_min'], 1)}/min, <b>error {_f(s['rate_error_per_min'], 1)}/min</b> "
+                 f"(target ≤ 2). Blink duration median {_f(s['duration_ms_median'], 0, ' ms')}, "
+                 f"p95 {_f(s['duration_ms_p95'], 0, ' ms')}. A blink matches its beep from −0.3 s to "
+                 f"+{s['grace_s'] + 0.3:g} s (reaction time); blinks between beeps count as false alarms.</p>")
     if "jitter_deg" in s:
         durs = "".join(f"<tr><td>{_hms(m['expected'])}</td><td>{_f(m.get('label_duration_s'), 1, ' s')}</td>"
                        f"<td>{_f(m.get('duration_s'), 1, ' s')}</td></tr>" for m in s["matched"])
@@ -259,6 +282,8 @@ def render_html(data: SessionData, scores, screen: dict | None = None) -> str:
     cards += [("fps", _f(c.get("fps_mean"), 1)), ("CPU", _f(c.get("cpu_mean"), 0, " %")),
               ("RSS max", _f(c.get("rss_max_mb"), 0, " MB"))]
     rules = "; ".join(f"{r['event']} ≥ {r['min_s']:g} s (±{r['tol_s']:g} s)" for s in scores for r in s["rules"])
+    legend_ear = ('<i style="background:var(--ear)"></i>EAR (mean of both eyes) '
+                  '<i style="background:var(--muted)"></i>beep') if data.ear else ""
     legend_ang = ('<i style="background:var(--yaw)"></i>yaw <i style="background:var(--pitch)"></i>pitch '
                   '(shaded = calibrated screen range; dashed = full method\'s yaw)') if (data.angles or {}).get("yaw") else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -271,7 +296,7 @@ def render_html(data: SessionData, scores, screen: dict | None = None) -> str:
 <p class="legend"><i style="background:var(--present)"></i>present <i style="background:var(--absent)"></i>absent
 <i style="background:var(--away)"></i>look_away <i style="background:var(--still)"></i>still
 <i style="background:var(--ok)"></i>matched <i style="background:var(--bad)"></i>missed / false alarm
-<i style="border:2px solid var(--muted);border-radius:50%"></i>snapshot (not scored) {legend_ang} · hover for times</p>
+<i style="border:2px solid var(--muted);border-radius:50%"></i>snapshot (not scored) {legend_ang} {legend_ear} · hover for times</p>
 {"".join(_detector_section(s) for s in scores if not s.get("replayed"))}
 {_comparison_section(scores)}
 <h2>Cost</h2>
@@ -317,7 +342,8 @@ def history_row(data: SessionData, s: dict) -> dict:
             "rss_max_mb": r(c.get("rss_max_mb"), 1), "temp_max_c": r(c.get("temp_max_c"), 1),
             "jitter_yaw_deg": r(j.get("yaw"), 2), "jitter_pitch_deg": r(j.get("pitch"), 2),
             "jitter_roll_deg": r(j.get("roll"), 2),
-            "duration_error_median_s": r(s.get("duration_error_median_s"), 2)}
+            "duration_error_median_s": r(s.get("duration_error_median_s"), 2),
+            "rate_error_per_min": r(s.get("rate_error_per_min"), 2)}
 
 
 def append_history(row: dict, path: Path) -> None:
@@ -376,7 +402,7 @@ def main(argv=None) -> int:
     except LookupError as e:
         print(e, file=sys.stderr)
         return 1
-    scores = score_all(data, cfg) if data.labels else []
+    scores = score_all(data, cfg) if data.labels or data.instants else []
     if not scores:
         print(f"session {sid} has no labels to score against", file=sys.stderr)
         return 1
@@ -388,6 +414,8 @@ def main(argv=None) -> int:
         line = (f"{s['detector']}: F1 {_f(o['f1'])} (precision {_f(o['precision'])}, recall {_f(o['recall'])})")
         if "jitter_deg" in s:
             line += f"; jitter while still (smoothed) yaw {_f(s['jitter_deg'].get('yaw'))}°"
+        if s["detector"] == "blink":
+            line += f"; blink-rate error {_f(s['rate_error_per_min'], 1)}/min"
         print(line)
     print(f"{len(scores)} row(s) appended to analytics/reports/history.csv")
     return 0

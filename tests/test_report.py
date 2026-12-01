@@ -119,3 +119,32 @@ def test_comparison_section_for_replayed_scores():
     assert "baseline vs full" in html_ and html_.count("<tr>") == 3
     assert "11.4 ms per call" in html_
     assert _comparison_section([{"detector": "presence"}]) == ""
+
+
+def blink_session():
+    beeps = [1020.0, 1023.0, 1027.0]
+    ear = [(1015 + i / 15, 0.22) for i in range(300)]          # 20 s at 15 fps
+    for b in (1020.4, 1023.5):                                  # two dips after their beeps
+        ear = [(t, 0.12 if b <= t < b + 0.2 else v) for t, v in ear]
+    return SessionData(session={"id": 8, "started": 1000.0, "ended": 1036.0, "topic": "protocol: blink"},
+                       run={"grace_s": 0.8, "protocol": "blink", "status": "completed"},
+                       labels=[("present", 1000.0, 1015.0), ("present", 1015.0, 1035.0)],
+                       detected=[(1020.4, "blink"), (1023.5, "blink"), (1031.0, "blink")],
+                       snapshot=[], signal=[], health=[],
+                       event_values={(1020.4, "blink"): 200.0, (1023.5, "blink"): 180.0, (1031.0, "blink"): 150.0},
+                       instants=[("blink", b) for b in beeps], ear=ear)
+
+
+def test_blink_report_has_ear_lane_beeps_and_rate(tmp_path):
+    from analytics.metrics import score_blink
+    d = blink_session()
+    s = score_blink(d)
+    svg = timeline_svg(d, [s])
+    assert svg.count('class="beep"') == 3 and 'class="ear"' in svg and ">EAR<" in svg
+    assert svg.count('class="mk-ok"') == 4 and svg.count('class="mk-bad"') == 2   # 1 missed, 1 false alarm
+    html_text = render_html(d, [s])
+    assert "Blink rate in the beep step" in html_text and "error 0.0/min" in html_text
+    write_report(d, [s], tmp_path)
+    rows = list(csv.DictReader(open(tmp_path / "history.csv")))
+    assert rows[0]["detector"] == "blink" and rows[0]["rate_error_per_min"] == "0.0"
+    assert list(rows[0]) == HISTORY_FIELDS
