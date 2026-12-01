@@ -115,14 +115,17 @@ class HeadPoseDetector:
 
     def __init__(self, k_yaw: float = 0.5, k_pitch: float = 0.45, p0: float = 0.5,
                  min_cutoff: float = 1.0, beta: float = 0.05, d_cutoff: float = 1.0, size=None,
-                 screen: dict | None = None, method: str = "baseline", landmarks_every_n: int = 2,
-                 lbf_model: str = DEFAULT_LBF, events_from: str = "baseline", facemark=None, **_ignored):
+                 screen: dict | None = None, screen_full: dict | None = None, method: str = "baseline",
+                 landmarks_every_n: int = 2, lbf_model: str = DEFAULT_LBF, events_from: str = "baseline",
+                 facemark=None, **_ignored):
         if method not in self.METHODS:
             raise ValueError(f"headpose method must be one of {self.METHODS}")
         self.k_yaw, self.k_pitch, self.p0 = k_yaw, k_pitch, p0
-        self.screen = screen          # calibrated range, only used to mark "away" for /stream
         self.method = method
         self.events_from = method if method != "both" else events_from
+        # Each method measures in its own units, so each has its own calibrated range.
+        # Here it only marks "away" for /stream; look_away itself is decided in tracker/main.py.
+        self.screen = {"baseline": screen, "full": screen_full}[self.events_from]
         self.every_n = max(1, int(landmarks_every_n))
         new_filters = lambda: {a: OneEuroFilter(min_cutoff, beta, d_cutoff) for a in ("yaw", "pitch", "roll")}
         self._filters = {"baseline": new_filters(), "full": new_filters()}
@@ -204,6 +207,7 @@ class HeadPoseDetector:
         if self.method == "both":                      # both sets, for comparison runs
             for m, r in results.items():
                 out.update({f"{k}_{m}": v for k, v in r.items()})
+            out["landmarks_ms_full"] = landmarks_ms
         out["away"] = outside_screen(out["yaw"], out["pitch"], self.screen) if self.screen else None
         out["landmarks_ms"] = landmarks_ms
         out["ms"] = (time.perf_counter() - t0) * 1000
@@ -244,7 +248,20 @@ def screen_range(corners: dict[str, list[tuple[float, float]]], margin: float = 
             "corners": {k: [round(v[0], 1), round(v[1], 1)] for k, v in med.items()}}
 
 
-def write_screen_to_config(path, screen: dict, when: str) -> None:
+SCREEN_KEYS = {"baseline": "screen", "full": "screen_full"}
+
+
+def screen_for(headpose_cfg: dict, method: str) -> dict | None:
+    """The calibrated screen range for one method (baseline: `screen`, full: `screen_full`)."""
+    return (headpose_cfg or {}).get(SCREEN_KEYS[method])
+
+
+def calibrated_methods(method: str) -> list[str]:
+    """Which methods a calibration run measures: both of them in method 'both'."""
+    return ["baseline", "full"] if method == "both" else [method]
+
+
+def write_screen_to_config(path, screen: dict, when: str, key: str = "screen") -> None:
     """Replace (or add) the `screen:` block under detectors.headpose in config.yaml.
     Text edit, not a YAML round-trip, so every comment in the file stays as it is."""
     from pathlib import Path
@@ -258,10 +275,10 @@ def write_screen_to_config(path, screen: dict, when: str) -> None:
         end += 1
     while end > start + 1 and not lines[end - 1].strip():
         end -= 1                                     # keep blank lines outside the block
-    block = [f"    screen:             # calibrated {when}: python -m tracker.detectors.headpose calibrate\n",
+    block = [f"    {key}:{' ' * max(1, 20 - len(key))}# calibrated {when}: python -m tracker.detectors.headpose calibrate\n",
              f"      yaw: [{screen['yaw'][0]}, {screen['yaw'][1]}]       # degrees, smoothed\n",
              f"      pitch: [{screen['pitch'][0]}, {screen['pitch'][1]}]\n"]
-    old = next((i for i in range(start + 1, end) if lines[i].startswith("    screen:")), None)
+    old = next((i for i in range(start + 1, end) if lines[i].startswith(f"    {key}:")), None)
     if old is None:
         lines[end:end] = block
     else:
@@ -272,36 +289,47 @@ def write_screen_to_config(path, screen: dict, when: str) -> None:
     p.write_text("".join(lines))
 
 
-def read_angles(db_path, t0: float, t1: float) -> list[tuple[float, float, float]]:
-    """(ts, yaw, pitch) smoothed angles the running tracker logged between t0 and t1."""
+def read_angles(db_path, t0: float, t1: float, suffix: str = "") -> list[tuple[float, float, float]]:
+    """(ts, yaw, pitch) smoothed angles the running tracker logged between t0 and t1.
+    suffix "_full" / "_baseline" reads one method's own angles (logged in method 'both')."""
     import sqlite3
     from contextlib import closing
+    yaw, pitch = f"yaw{suffix}", f"pitch{suffix}"
     with closing(sqlite3.connect(db_path, timeout=5.0)) as db:
         rows = db.execute("SELECT ts, name, value FROM signals WHERE detector = 'headpose' "
-                          "AND name IN ('yaw', 'pitch') AND ts >= ? AND ts <= ? ORDER BY ts",
-                          (t0, t1)).fetchall()
+                          "AND name IN (?, ?) AND ts >= ? AND ts <= ? ORDER BY ts",
+                          (yaw, pitch, t0, t1)).fetchall()
     by_ts: dict[float, dict] = {}
     for ts, name, value in rows:
         by_ts.setdefault(ts, {})[name] = value
-    return [(ts, v["yaw"], v["pitch"]) for ts, v in sorted(by_ts.items()) if len(v) == 2]
+    return [(ts, v[yaw], v[pitch]) for ts, v in sorted(by_ts.items()) if len(v) == 2]
 
 
 def calibrate(db_path, config_path, out=print, wall=None, sleep=None, beep=None,
-              hold_s: float = 2.5, skip_s: float = 0.8, margin: float = 5.0) -> dict:
+              hold_s: float = 2.5, skip_s: float = 0.8, margin: float = 5.0,
+              methods: tuple = ("baseline",)) -> dict:
     """Ask the user to look at each screen corner for hold_s seconds and save the range.
 
     Doesn't open the camera: reads the angles the running tracker logs (analytics.signals),
     so the tracker keeps the camera. The first skip_s of each corner is ignored (the head is
-    still moving there). Signals are written every 5 s, so we wait for them at the end."""
+    still moving there). Signals are written every 5 s, so we wait for them at the end.
+
+    methods: which head-pose methods to calibrate. With the tracker in method 'both', pass
+    ("baseline", "full"): the SAME head movements give each method its own range, saved as
+    `screen` and `screen_full`. Returns {method: range}."""
     import time as _t
     from datetime import datetime
     wall, sleep = wall or _t.time, sleep or _t.sleep
     if beep is None:
         from analytics.protocol import beep
+    both = len(methods) > 1
+    suffix = (lambda m: f"_{m}") if both else (lambda m: "")
     now = wall()
-    if not read_angles(db_path, now - 10, now):
-        raise RuntimeError("no head angles logged in the last 10 s. Is the tracker running "
-                           "(python -m tracker.main) with headpose enabled, and are you in view?")
+    for m in methods:
+        if not read_angles(db_path, now - 10, now, suffix(m)):
+            raise RuntimeError(f"no {m} head angles logged in the last 10 s. Is the tracker running "
+                               f"(python -m tracker.main) with headpose method "
+                               f"{'both' if both else m}, and are you in view?")
     out("Look at each corner of your screen when asked; turn your head, not just your eyes.")
     for i in (3, 2, 1):
         out(f"  starting in {i}...")
@@ -316,13 +344,19 @@ def calibrate(db_path, config_path, out=print, wall=None, sleep=None, beep=None,
     beep()
     out("  done, reading the angles...")
     deadline = wall() + 8                            # signals are flushed every 5 s
-    while not read_angles(db_path, windows[CORNERS[-1]][1] - 0.3, windows[CORNERS[-1]][1] + 5) \
+    end = windows[CORNERS[-1]][1]
+    while not all(read_angles(db_path, end - 0.3, end + 5, suffix(m)) for m in methods) \
             and wall() < deadline:
         sleep(0.5)
-    samples = {n: [(y, p) for _, y, p in read_angles(db_path, a, b)] for n, (a, b) in windows.items()}
-    screen = screen_range(samples, margin)
-    write_screen_to_config(config_path, screen, datetime.fromtimestamp(wall()).strftime("%Y-%m-%d %H:%M"))
-    return screen
+    screens = {}
+    for m in methods:                                # compute all first: save nothing if one fails
+        samples = {n: [(y, p) for _, y, p in read_angles(db_path, a, b, suffix(m))]
+                   for n, (a, b) in windows.items()}
+        screens[m] = screen_range(samples, margin)
+    when = datetime.fromtimestamp(wall()).strftime("%Y-%m-%d %H:%M")
+    for m, screen in screens.items():
+        write_screen_to_config(config_path, screen, when, SCREEN_KEYS[m])
+    return screens
 
 
 def main(argv=None) -> int:
@@ -334,17 +368,21 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tracker.detectors.headpose")
     parser.add_argument("command", choices=["calibrate"])
     args = parser.parse_args(argv)
-    db = PROJECT_ROOT / load_config().get("store", {}).get("path", "data/seeker.db")
+    cfg = load_config()
+    db = PROJECT_ROOT / cfg.get("store", {}).get("path", "data/seeker.db")
+    method = cfg.get("detectors", {}).get("headpose", {}).get("method", "baseline")
     try:
-        screen = calibrate(db, CONFIG_PATH)
+        screens = calibrate(db, CONFIG_PATH, methods=tuple(calibrated_methods(method)))
     except (RuntimeError, ValueError) as e:
         print(f"Calibration failed: {e}", file=sys.stderr)
         return 1
-    print("\nCorner medians (yaw, pitch):")
-    for k, v in screen["corners"].items():
-        print(f"  {k:<13} {v[0]:+6.1f}  {v[1]:+6.1f}")
-    print(f"Screen range (with margin): yaw {screen['yaw']}, pitch {screen['pitch']}")
-    print("Saved to config.yaml (detectors.headpose.screen). Restart the tracker to use it.")
+    for m, screen in screens.items():
+        print(f"\n{m} method, corner medians (yaw, pitch):")
+        for k, v in screen["corners"].items():
+            print(f"  {k:<13} {v[0]:+6.1f}  {v[1]:+6.1f}")
+        print(f"  screen range (with margin): yaw {screen['yaw']}, pitch {screen['pitch']}"
+              f"  -> detectors.headpose.{SCREEN_KEYS[m]}")
+    print("\nSaved to config.yaml. Restart the tracker to use it.")
     return 0
 
 

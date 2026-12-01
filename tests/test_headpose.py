@@ -177,7 +177,7 @@ def test_calibrate_end_to_end_with_fake_tracker_signals(tmp_path):
         clock["t"] += s
 
     screen = calibrate(tmp_path / "s.db", cfg, out=lines.append, wall=lambda: clock["t"], sleep=sleep,
-                       beep=lambda: beeps.append(clock["t"]))
+                       beep=lambda: beeps.append(clock["t"]))["baseline"]
     assert screen["corners"]["top-left"] == [-15.0, -8.0]               # head travel (0.4 s) skipped
     assert screen["yaw"] == [-21.0, 19.0] and screen["pitch"] == [-13.0, 15.0]
     assert len(beeps) == 5 and "TOP-LEFT" in lines[4]
@@ -311,3 +311,48 @@ def test_bad_method_and_missing_lbf_model():
         HeadPoseDetector(method="magic")
     with pytest.raises(FileNotFoundError, match="get_models.sh"):
         HeadPoseDetector(method="full", lbf_model="/nonexistent/lbf.yaml")
+
+
+def test_calibrate_both_methods_from_the_same_head_movements(tmp_path):
+    """Method 'both': each method's own logged angles give its own range (screen, screen_full).
+    Here 'full' measures 1.5x larger angles than baseline for the same head turns."""
+    import sqlite3
+    import yaml
+    db = sqlite3.connect(tmp_path / "b.db")
+    with db:
+        db.execute("CREATE TABLE signals (ts REAL, session_id INTEGER, detector TEXT, name TEXT, "
+                   "value REAL, latency_ms REAL)")
+        targets = [(-15, -8), (14, -7), (13, 9), (-16, 10)]
+        rows = [(990 + i / 10, 0.0, 0.0) for i in range(100)]
+        for k, (y, p) in enumerate(targets):
+            rows += [(1003 + 2.5 * k + i / 10, y, p) for i in range(25)]
+        for ts, y, p in rows:
+            for m, f in (("baseline", 1.0), ("full", 1.5)):
+                db.execute("INSERT INTO signals VALUES (?, NULL, 'headpose', ?, ?, 1)", (ts, f"yaw_{m}", y * f))
+                db.execute("INSERT INTO signals VALUES (?, NULL, 'headpose', ?, ?, 1)", (ts, f"pitch_{m}", p * f))
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(CONFIG)
+    clock = {"t": 1000.0}
+    screens = calibrate(tmp_path / "b.db", cfg, out=lambda *_: None, wall=lambda: clock["t"],
+                        sleep=lambda s: clock.__setitem__("t", clock["t"] + s), beep=lambda: None,
+                        methods=("baseline", "full"))
+    assert screens["baseline"]["yaw"] == [-21.0, 19.0]
+    assert screens["full"]["yaw"] == [-29.0, 26.0]                 # -16*1.5-5, 14*1.5+5
+    hp = yaml.safe_load(cfg.read_text())["detectors"]["headpose"]
+    assert hp["screen"]["yaw"] == [-21.0, 19.0] and hp["screen_full"]["yaw"] == [-29.0, 26.0]
+
+
+def test_screen_for_and_calibrated_methods():
+    from tracker.detectors.headpose import calibrated_methods, screen_for
+    hp = {"screen": {"yaw": [-1, 1]}, "screen_full": {"yaw": [-2, 2]}}
+    assert screen_for(hp, "baseline") == {"yaw": [-1, 1]} and screen_for(hp, "full") == {"yaw": [-2, 2]}
+    assert calibrated_methods("both") == ["baseline", "full"] and calibrated_methods("full") == ["full"]
+
+
+def test_detector_away_uses_its_own_methods_range():
+    ctx = {"presence": {"present": True, "points": face(yaw=25), "box": (100, 60, 80, 95)},
+           "_frame": np.zeros((480, 640, 3), np.uint8)}
+    det = HeadPoseDetector(method="both", events_from="full", facemark=FakeLBF(yaw=25),
+                           screen={"yaw": [-30, 30], "pitch": [-30, 30]},           # baseline: 25 inside
+                           screen_full={"yaw": [-20, 20], "pitch": [-30, 30]})      # full: 25 outside
+    assert det.process(SMALL, 0.0, ctx)["away"] is True
