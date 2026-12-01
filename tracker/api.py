@@ -105,6 +105,11 @@ def draw_overlay(img: np.ndarray, results: dict) -> None:
                 else f"calibrating {100 * e.get('baseline_progress', 0):.0f}%")
         cv2.putText(img, f"EAR R {e['ear_right']:.2f}  L {e['ear_left']:.2f}  {base}",
                     (6, img.shape[0] - 24), cv2.FONT_HERSHEY_SIMPLEX, 0.4, CYAN, 1, cv2.LINE_AA)
+    b = results.get("blink")
+    if b is not None and "count" in b:
+        closed = b.get("in_dip")                 # eyes in a dip right now: highlighted
+        cv2.putText(img, f"blinks {b['count']}" + ("  *" if closed else ""), (img.shape[1] - 90, 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, RED if closed else CYAN, 1, cv2.LINE_AA)
 
 
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:

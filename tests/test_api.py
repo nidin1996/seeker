@@ -256,3 +256,13 @@ def test_overlay_draws_eye_points_scaled_and_ear_text():
     draw_overlay(off, {"presence": {"present": True, "confidence": 0.9, "box": None},
                        "eyes": {"ok": False}})
     assert off[205:222].max() == 0                               # failed fit: nothing drawn
+
+
+def test_overlay_shows_blink_count_top_right():
+    img = np.zeros((240, 320, 3), np.uint8)
+    draw_overlay(img, {"presence": {"present": True, "confidence": 0.9, "box": None},
+                       "blink": {"ok": True, "count": 7, "in_dip": False, "blink": None}})
+    assert img[2:18, 230:].max() > 0                      # counter in the top-right corner
+    plain = np.zeros_like(img)
+    draw_overlay(plain, {"presence": {"present": True, "confidence": 0.9, "box": None}})
+    assert plain[2:18, 230:].max() == 0                   # blink off: no counter
