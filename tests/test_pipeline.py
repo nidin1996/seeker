@@ -204,3 +204,91 @@ def test_full_frame_reaches_detectors_but_is_not_published():
     r = pipe.step()
     assert seen["full"] == SRC                       # detectors see the full-resolution frame
     assert "_frame" not in r["results"] and "_frame" not in pipe.copy_small(np.empty((H, W, 3), np.uint8))[1]
+
+
+# --- eye path (EyePath) -------------------------------------------------------------
+class FakeFace:
+    """Face path result: YuNet box in processing-size pixels + head pose."""
+    name = "presence"
+
+    def __init__(self, present=True, away=False):
+        self.present, self.away = present, away
+
+    def process(self, frame, ts, ctx=None):
+        return {"present": self.present, "box": (4, 3, 8, 10) if self.present else None}
+
+
+class FakeHead:
+    name = "headpose"
+
+    def process(self, frame, ts, ctx=None):
+        return {"ok": True, "away": True}
+
+
+class FakeEyes:
+    name = "eyes"
+
+    def __init__(self):
+        self.seen = []
+
+    def process(self, frame, ts, ctx=None):
+        self.seen.append((frame.shape, ts, ctx["face_box"], ctx["away"]))
+        return {"ok": True, "ear": 0.3}
+
+
+def make_eye_path(present=True, max_box_age_s=0.5):
+    from tracker.pipeline import EyePath
+    cam = FakeCamera()
+    face = Pipeline(cam, W, H, src_shape=SRC, detectors=[FakeFace(present), FakeHead()])
+    eyes = FakeEyes()
+    got = []
+    return cam, face, eyes, EyePath(cam, face, [eyes], on_result=[got.append],
+                                    max_box_age_s=max_box_age_s, src_shape=SRC), got
+
+
+def test_eye_path_uses_face_box_scaled_to_full_frame():
+    cam, face, eyes, path, got = make_eye_path()
+    cam.advance()
+    face.step()
+    r = path.step()
+    # box (4, 3, 8, 10) at 32x24 -> x2 at the 64x48 full frame; head away passed on
+    assert eyes.seen == [(SRC, 1.0, (8, 6, 16, 20), True)]
+    assert r["path"] == "eye" and r["results"]["eyes"]["ear"] == 0.3 and got == [r]
+    assert path.step() is None                      # same camera frame: not processed twice
+    out = np.empty((H, W, 3), np.uint8)
+    assert face.copy_small(out)[1]["eyes"]["ear"] == 0.3   # eye result reaches /stream
+
+
+def test_eye_path_runs_faster_than_face_path_on_the_latest_box():
+    cam, face, eyes, path, _ = make_eye_path(max_box_age_s=5)   # fake frames are 1 s apart
+    cam.advance()
+    face.step()                                     # face path: frame 1 only
+    for _ in range(3):
+        cam.advance()
+        path.step()                                 # eye path: frames 2, 3, 4
+    assert [s[1] for s in eyes.seen] == [2.0, 3.0, 4.0]
+    s = path.stats()
+    assert s["frames"] == s["face_frames"] == 3 and s["ms_p50"] >= 0
+
+
+def test_eye_path_skips_without_a_recent_face():
+    cam, face, eyes, path, got = make_eye_path(present=False)
+    cam.advance()
+    face.step()
+    assert path.step()["results"] == {} and eyes.seen == []
+
+    cam, face, eyes, path, got = make_eye_path()
+    cam.advance()
+    face.step()                                     # face at ts 1.0
+    cam.seq = 5                                     # eye frame at ts 5.0: box 4 s old
+    path.step()
+    assert eyes.seen == []
+    assert path.stats() == {"frames": 1, "face_frames": 0, "ms_p50": None, "ms_p95": None}
+
+
+def test_split_detectors_and_eyes_need_presence():
+    from tracker.pipeline import split_detectors
+    eyes, face = FakeEyes(), FakeFace()
+    assert split_detectors([face, eyes]) == ([face], [eyes])
+    with pytest.raises(ValueError, match="presence"):
+        load_detectors({"eyes": {"enabled": True, "facemark": object()}}, (W, H))

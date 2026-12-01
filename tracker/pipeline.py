@@ -1,6 +1,10 @@
 """Pipeline: take the latest camera frame at a fixed fps, downscale it, make a grayscale
 copy, and run the detectors enabled in config.yaml.
 
+Two rates (CLAUDE.md): `Pipeline` is the slow FACE path (YuNet + head pose at `fps`);
+`EyePath` is the fast EYE path (eyes detector at `eye_fps`), a second thread that reads
+the same camera slot and the face path's latest face box.
+
 All work happens in preallocated buffers (dst=), so the hot loop allocates nothing per
 frame for the image work. Frames stay in RAM; nothing is written to disk.
 
@@ -68,13 +72,29 @@ def load_detectors(detectors_cfg: dict, size: tuple) -> list:
         elif name == "headpose":
             from tracker.detectors.headpose import HeadPoseDetector
             detectors.append(HeadPoseDetector(**opts))
+        elif name == "eyes":
+            from tracker.detectors.eyes import EyesDetector
+            detectors.append(EyesDetector(**opts))
         else:
             raise ValueError(f"unknown detector in config.yaml: {name}")
     # Run order matters: headpose reads presence's points from ctx.
-    order = {"presence": 0, "headpose": 1}
-    if any(d.name == "headpose" for d in detectors) and not any(d.name == "presence" for d in detectors):
+    order = {"presence": 0, "headpose": 1, "eyes": 2}
+    names = {d.name for d in detectors}
+    if "headpose" in names and "presence" not in names:
         raise ValueError("headpose needs presence enabled (it uses YuNet's 5 points)")
+    if "eyes" in names and "presence" not in names:
+        raise ValueError("eyes needs presence enabled (it uses YuNet's face box)")
     return sorted(detectors, key=lambda d: order.get(d.name, 99))
+
+
+EYE_DETECTORS = ("eyes",)  # run on the fast eye path (EyePath), not in Pipeline
+
+
+def split_detectors(detectors) -> tuple[list, list]:
+    """(face path detectors, eye path detectors)."""
+    detectors = list(detectors)
+    return ([d for d in detectors if d.name not in EYE_DETECTORS],
+            [d for d in detectors if d.name in EYE_DETECTORS])
 
 
 class Pipeline:
@@ -104,6 +124,8 @@ class Pipeline:
         self.display = np.empty((height, width, 3), np.uint8)  # published copy of `small`
         self._results: dict = {}
         self._published_seq = 0
+        self._published_ts = 0.0
+        self._side: dict = {}   # latest results of other threads (eye path), for the stream
         if reuse:
             self.frame = np.empty(src_shape, np.uint8)        # copy of the camera frame
             self.small = np.empty((height, width, 3), np.uint8)
@@ -144,6 +166,7 @@ class Pipeline:
             np.copyto(self.display, self.small)
             self._results = results
             self._published_seq = seq
+            self._published_ts = ts
         self.last_seq = seq
         result = {"seq": seq, "ts": ts, "ms": (time.perf_counter() - t0) * 1000, "results": results}
         for fn in self.on_result:
@@ -162,7 +185,18 @@ class Pipeline:
             if self._published_seq == 0:
                 return 0, {}
             np.copyto(out, self.display)
-            return self._published_seq, self._results
+            return self._published_seq, {**self._results, **self._side}
+
+    def latest_results(self) -> tuple[float, dict]:
+        """(capture ts, results) of the last processed frame, without copying the image.
+        Used by EyePath to get the latest face box and head pose."""
+        with self._lock:
+            return self._published_ts, self._results
+
+    def publish_side(self, name: str, result: dict) -> None:
+        """Another thread's latest result (e.g. "eyes"), shown on /stream with this frame."""
+        with self._lock:
+            self._side[name] = result
 
     # --- background loop (used by tracker/api.py) ---------------------------
     def start(self, fps: float) -> "Pipeline":
@@ -180,13 +214,114 @@ class Pipeline:
             self._thread = None
 
     def _run(self, fps: float) -> None:
-        period = 1.0 / fps
-        next_t = time.monotonic()
-        while not self._stop.is_set():
-            self.step()
-            next_t += period
-            # Event.wait instead of sleep: stop() wakes the thread immediately.
-            self._stop.wait(max(0.0, next_t - time.monotonic()))
+        run_at(self.step, fps, self._stop)
+
+
+def run_at(step, fps: float, stop: threading.Event) -> None:
+    """Call step() fps times a second until stop is set (shared by both paths)."""
+    period = 1.0 / fps
+    next_t = time.monotonic()
+    while not stop.is_set():
+        step()
+        next_t += period
+        if next_t < time.monotonic() - period:   # fell behind: don't burst to catch up
+            next_t = time.monotonic()
+        # Event.wait instead of sleep: stop() wakes the thread immediately.
+        stop.wait(max(0.0, next_t - time.monotonic()))
+
+
+class EyePath:
+    """The fast eye path: newest camera frame at `eye_fps` -> eye detectors, own thread.
+
+    It finds no faces itself: it uses the face path's latest YuNet box, scaled to the
+    full-resolution frame, if that box is at most `max_box_age_s` older/newer than this
+    frame (a head moves little in 0.5 s, and LBF only needs a rough box). No recent face
+    -> the detectors don't run and nothing is logged, like the face path's signals.
+
+    Results go to `on_result` hooks (signals logger now; blink/drowsy later) and to the
+    face path's `publish_side`, so /stream can draw the eye points.
+    """
+
+    MS_WINDOW = 300  # eye-path cost stats over the last 300 detector frames (~20 s)
+
+    def __init__(self, camera, face: Pipeline, detectors, on_result=(),
+                 max_box_age_s: float = 0.5, src_shape: tuple = (HEIGHT, WIDTH, 3)):
+        self.camera, self.face = camera, face
+        self.detectors = list(detectors)
+        self.on_result = list(on_result)
+        self.max_box_age_s = max_box_age_s
+        self.frame = np.empty(src_shape, np.uint8)   # reused copy of the camera frame
+        self.last_seq = 0
+        self.frames = 0                  # new frames taken (-> fps_eye)
+        self.face_frames = 0             # ...of which had a face box and ran the detectors
+        self._ms = np.zeros(self.MS_WINDOW)
+        self._lock = threading.Lock()    # guards the counters / _ms for stats()
+        self._stop = threading.Event()
+        self._thread = None
+
+    def face_ctx(self, ts: float, frame_w: int) -> dict:
+        """{"face_box": (x, y, w, h) in frame pixels, "away": bool | None}, or {} if no
+        recent face on the face path."""
+        face_ts, res = self.face.latest_results()
+        p = res.get("presence") or {}
+        if not p.get("present") or not p.get("box") or abs(ts - face_ts) > self.max_box_age_s:
+            return {}
+        s = frame_w / self.face.size[0]          # YuNet box is in processing-size pixels
+        box = tuple(int(round(v * s)) for v in p["box"])
+        head = res.get("headpose") or {}
+        return {"face_box": box, "away": head.get("away") if head.get("ok") else None}
+
+    def step(self) -> dict | None:
+        t0 = time.perf_counter()
+        got = self.camera.get_latest(self.frame)
+        if got is None or got[2] == self.last_seq:
+            return None
+        frame, ts, seq = got
+        self.last_seq = seq
+        ctx = self.face_ctx(ts, frame.shape[1])
+        results = {}
+        if ctx:
+            for d in self.detectors:
+                results[d.name] = d.process(frame, ts, {**ctx, **results})
+        ms = (time.perf_counter() - t0) * 1000
+        with self._lock:
+            self.frames += 1
+            if ctx:
+                self._ms[self.face_frames % self.MS_WINDOW] = ms
+                self.face_frames += 1
+        for d in self.detectors:                 # no face: clear the old eye points
+            self.face.publish_side(d.name, results.get(d.name, {"ok": False}))
+        result = {"seq": seq, "ts": ts, "ms": ms, "results": results, "path": "eye"}
+        for fn in self.on_result:
+            try:
+                fn(result)
+            except Exception:                    # a broken consumer must not stop the path
+                traceback.print_exc()
+        return result
+
+    def stats(self) -> dict:
+        """Counters + eye-path ms p50/p95 over the last MS_WINDOW face frames."""
+        with self._lock:
+            n = min(self.face_frames, self.MS_WINDOW)
+            ms = self._ms[:n].copy()
+            out = {"frames": self.frames, "face_frames": self.face_frames}
+        out["ms_p50"] = float(np.percentile(ms, 50)) if n else None
+        out["ms_p95"] = float(np.percentile(ms, 95)) if n else None
+        return out
+
+    def start(self, fps: float) -> "EyePath":
+        if self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=run_at, args=(self.step, fps, self._stop),
+                                            name="eyes", daemon=True)
+            self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
 
 
 def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: bool,
@@ -194,7 +329,8 @@ def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: 
     proc = psutil.Process()
     threads = apply_opencv_threads(threads)  # before any model is created
     rss_before_models = rss_mb()
-    detectors = load_detectors(detectors_cfg, (width, height))
+    face_cfg = {k: v for k, v in (detectors_cfg or {}).items() if k not in EYE_DETECTORS}
+    detectors = load_detectors(face_cfg, (width, height))   # face path only; eye path: tracker --stats
     rss_after_models = rss_mb()
 
     max_frames = int(duration * fps * 1.5) + 10
