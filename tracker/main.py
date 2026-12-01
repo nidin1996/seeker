@@ -17,7 +17,8 @@ import psutil
 
 from analytics import signals as signals_mod
 from tracker.capture import Camera, cpu_temp_c
-from tracker.events import presence_debouncer
+from tracker.detectors.headpose import outside_screen
+from tracker.events import look_away_debouncer, presence_debouncer
 from tracker.pipeline import Pipeline, apply_opencv_threads, load_config, load_detectors
 from tracker.store import Store
 
@@ -39,6 +40,12 @@ class Tracker:
         self.store = store
         self.wall, self.mono, self.log = wall, mono, log
         self.debouncer = presence_debouncer(self.cfg.get("events", {}).get("presence"))
+        # look_away needs a calibrated screen range; without one it stays off.
+        hp = self.cfg.get("detectors", {}).get("headpose", {})
+        self.screen = hp.get("screen") if hp.get("enabled") else None
+        self.look_away = look_away_debouncer(self.cfg.get("events", {}).get("look_away")) \
+            if self.screen else None
+        self._open_away = None           # (event id, monotonic start) of an unfinished look_away
         self.camera = self.pipeline = None
         self.signals = None              # analytics.signals.SignalLogger when enabled
         self.frames = 0
@@ -113,25 +120,49 @@ class Tracker:
         self.log(f"{time.strftime('%H:%M:%S', time.localtime(session['started']))}  {event:<8}"
                  f" (state at start of session {session['id']})")
 
+    def _write(self, ev) -> int:
+        wall_ts = self.to_wall(ev.ts)
+        sid = self.session_id()
+        event_id = self.store.add_event(wall_ts, ev.source, ev.event, ev.value, ev.confidence, sid)
+        with self._lock:
+            self.events_written += 1
+            if ev.event in ("present", "absent"):
+                self.last_event = ev.event
+        where = f"session {sid}" if sid else "no session"
+        self.log(f"{time.strftime('%H:%M:%S', time.localtime(wall_ts))}  {ev.event:<9}"
+                 f" conf {ev.confidence:.2f}  ({where})")
+        return event_id
+
+    def _close_look_away(self, end_mono: float) -> None:
+        event_id, start = self._open_away
+        duration = round(max(0.0, end_mono - start), 1)
+        self.store.set_event_value(event_id, duration)
+        self._open_away = None
+        self.log(f"{time.strftime('%H:%M:%S', time.localtime(self.to_wall(end_mono)))}  "
+                 f"look_away ended after {duration:.1f} s")
+
     def handle_result(self, result: dict) -> None:
         with self._lock:
             self.frames += 1
+        ts = result["ts"]
         presence = result["results"].get("presence")
-        if presence is None:
-            return
-        ev = self.debouncer.update(result["ts"], presence["present"])
-        self.session_id()  # notices new sessions (and writes their snapshot) promptly
-        if ev is None:
-            return
-        wall_ts = self.to_wall(ev.ts)
-        sid = self.session_id()
-        self.store.add_event(wall_ts, ev.source, ev.event, ev.value, ev.confidence, sid)
-        with self._lock:
-            self.events_written += 1
-            self.last_event = ev.event
-        where = f"session {sid}" if sid else "no session"
-        self.log(f"{time.strftime('%H:%M:%S', time.localtime(wall_ts))}  {ev.event:<8}"
-                 f" conf {ev.confidence:.2f}  ({where})")
+        if presence is not None:
+            ev = self.debouncer.update(ts, presence["present"])
+            self.session_id()  # notices new sessions (and writes their snapshot) promptly
+            if ev is not None:
+                self._write(ev)
+                if ev.event == "absent" and self._open_away:
+                    # face gone: the look_away ends where the absence began
+                    self._close_look_away(max(ev.ts, self._open_away[1]))
+        head = result["results"].get("headpose")
+        if self.look_away is not None and head and head.get("ok"):
+            # Written when confirmed (5 s), timed from when I turned away; the duration
+            # is filled in once the return to the screen is confirmed.
+            ev = self.look_away.update(ts, outside_screen(head["yaw"], head["pitch"], self.screen))
+            if ev is not None and ev.event == "look_away":
+                self._open_away = (self._write(ev), ev.ts)
+            elif ev is not None and ev.event == "look_back" and self._open_away:
+                self._close_look_away(ev.ts)
 
     def stats(self) -> dict:
         with self._lock:

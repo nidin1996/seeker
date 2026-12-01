@@ -147,3 +147,68 @@ def test_start_runs_pipeline_thread_and_stop_releases_camera(tmp_path):
     assert tr.frames >= 20
     assert cams[0].started and cams[0].stopped
     assert tr.pipeline._thread is None
+
+
+# --- look_away (1b) ---------------------------------------------------------------------
+LA_CFG = {**CFG,
+          "detectors": {"headpose": {"enabled": True, "screen": {"yaw": [-20, 20], "pitch": [-10, 15]}}},
+          "events": {**CFG["events"], "look_away": {"away_after_s": 5, "back_after_s": 1,
+                                                    "flicker_tolerance_s": 0.5, "max_gap_s": 2}}}
+
+
+def feed_head(tr, clock, start, end, yaw, fps=10, face=True):
+    for i in range(round((end - start) * fps)):
+        ts = start + i / fps
+        clock.mono_now = ts
+        r = {"presence": {"present": face}}
+        if face:
+            r["headpose"] = {"ok": True, "yaw": yaw, "pitch": 0.0}
+        tr.handle_result({"ts": ts, "results": r})
+
+
+def make_la(tmp_path, cfg=LA_CFG):
+    clock = FakeClock()
+    store = Store(tmp_path / "la.db")
+    logs = []
+    return Tracker(cfg, store=store, detectors=[], wall=clock.wall, mono=clock.mono, log=logs.append), \
+        store, clock, logs
+
+
+def look_aways(store):
+    return [(e["ts"], e["value"]) for e in store.events(None) if e["event"] == "look_away"]
+
+
+def test_look_away_written_at_5_s_and_duration_filled_on_return(tmp_path):
+    tr, store, clock, logs = make_la(tmp_path)
+    feed_head(tr, clock, 0.0, 10.0, yaw=0)            # on screen
+    feed_head(tr, clock, 10.0, 14.9, yaw=45)          # away 4.9 s: nothing yet
+    assert look_aways(store) == []
+    feed_head(tr, clock, 14.9, 22.0, yaw=45)          # away -> confirmed at 15 s
+    assert look_aways(store) == [(1_000_010.0, None)]  # timed from the turn, no duration yet
+    feed_head(tr, clock, 22.0, 25.0, yaw=0)           # back; confirmed after 1 s
+    assert look_aways(store) == [(1_000_010.0, 12.0)]
+    assert "look_away ended after 12.0 s" in logs[-1]
+
+
+def test_short_glance_is_not_a_look_away(tmp_path):
+    tr, store, clock, _ = make_la(tmp_path)
+    feed_head(tr, clock, 0.0, 10.0, yaw=0)
+    feed_head(tr, clock, 10.0, 14.0, yaw=45)          # 4 s
+    feed_head(tr, clock, 14.0, 30.0, yaw=0)
+    assert look_aways(store) == []
+
+
+def test_look_away_closed_when_face_disappears(tmp_path):
+    tr, store, clock, _ = make_la(tmp_path)
+    feed_head(tr, clock, 0.0, 5.0, yaw=0)
+    feed_head(tr, clock, 5.0, 12.0, yaw=45)           # look_away confirmed at 10 s
+    feed_head(tr, clock, 12.0, 25.0, yaw=0, face=False)   # face gone at 12 -> absent at 22 s
+    assert look_aways(store) == [(1_000_005.0, 7.0)]  # ended where the absence began
+
+
+def test_no_look_away_without_calibration(tmp_path):
+    cfg = {**LA_CFG, "detectors": {"headpose": {"enabled": True}}}
+    tr, store, clock, _ = make_la(tmp_path, cfg)
+    assert tr.look_away is None
+    feed_head(tr, clock, 0.0, 20.0, yaw=60)
+    assert look_aways(store) == []
