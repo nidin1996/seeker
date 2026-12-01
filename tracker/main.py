@@ -74,13 +74,31 @@ class Tracker:
         return self.wall() - (self.mono() - mono_ts)
 
     def session_id(self) -> int | None:
-        """Open session id, re-read from the store at most every 2 s."""
+        """Open session id, re-read from the store at most every 2 s.
+
+        When a new session appears, the camera's current confirmed state is written as
+        its first event (timed at the session start), so every session's timeline
+        starts with where I was, even if the state doesn't change during it."""
         now = self.mono()
         if now - self._session_checked >= self.SESSION_REFRESH_S:
             s = self.store.open_session()
-            self._session_id = s["id"] if s else None
+            new_id = s["id"] if s else None
+            if new_id is not None and new_id != self._session_id:
+                self._snapshot(s)
+            self._session_id = new_id
             self._session_checked = now
         return self._session_id
+
+    def _snapshot(self, session: dict) -> None:
+        state = self.debouncer.state  # None = camera hasn't confirmed a state yet
+        if state is None:
+            return
+        event = "present" if state else "absent"
+        self.store.add_event(session["started"], "camera", event, None, 1.0, session["id"])
+        with self._lock:
+            self.events_written += 1
+        self.log(f"{time.strftime('%H:%M:%S', time.localtime(session['started']))}  {event:<8}"
+                 f" (state at start of session {session['id']})")
 
     def handle_result(self, result: dict) -> None:
         with self._lock:
@@ -89,6 +107,7 @@ class Tracker:
         if presence is None:
             return
         ev = self.debouncer.update(result["ts"], presence["present"])
+        self.session_id()  # notices new sessions (and writes their snapshot) promptly
         if ev is None:
             return
         wall_ts = self.to_wall(ev.ts)

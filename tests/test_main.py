@@ -57,12 +57,17 @@ def test_backdated_event_converted_with_current_offset(tmp_path):
     assert store.events(None)[0]["ts"] == 1_000_100.0
 
 
+def camera_events(store, sid):
+    return [e["event"] for e in store.events(sid) if e["source"] == "camera"]
+
+
 def test_events_get_the_open_manual_session(tmp_path):
     tr, store, clock, logs = make(tmp_path)
     sid = store.start_session("algebra", ts=999_999.0)["id"]
     feed(tr, clock, 0.0, 4.0, True)
     feed(tr, clock, 4.0, 15.0, False)
-    assert [e["event"] for e in store.events(sid)] == ["present", "absent"]
+    # state was still unknown when the session was noticed: no snapshot
+    assert camera_events(store, sid) == ["present", "absent"]
     assert f"session {sid}" in logs[-1]
 
 
@@ -73,7 +78,22 @@ def test_session_change_from_cli_noticed_within_2_s(tmp_path):
     feed(tr, clock, 4.0, 6.1, True)               # > 2 s later: refreshed
     feed(tr, clock, 6.1, 17.0, False)             # absent -> should carry the session
     assert [e["event"] for e in store.events(None)] == ["present"]
-    assert [e["event"] for e in store.events(sid)] == ["absent"]
+    # snapshot of the camera state at session start, then the real absent event
+    assert camera_events(store, sid) == ["present", "absent"]
+
+
+def test_snapshot_records_camera_state_at_session_start(tmp_path):
+    tr, store, clock, logs = make(tmp_path)
+    feed(tr, clock, 0.0, 4.0, True)               # confirmed present, no session
+    started = store.start_session("reading", ts=1_000_003.5)
+    feed(tr, clock, 4.0, 6.5, True)               # tracker notices within 2 s
+    ev = store.events(started["id"])
+    assert [(e["source"], e["event"], e["ts"]) for e in ev] == [
+        ("session", "session_start", 1_000_003.5),
+        ("camera", "present", 1_000_003.5)]       # timed at the session start
+    assert "state at start of session" in logs[-1]
+    feed(tr, clock, 6.5, 10.0, True)              # no second snapshot for the same session
+    assert camera_events(store, started["id"]) == ["present"]
 
 
 def test_frames_without_presence_are_counted_but_ignored(tmp_path):
