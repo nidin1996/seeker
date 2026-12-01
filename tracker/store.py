@@ -88,6 +88,9 @@ class Store:
                     "INSERT INTO sessions (topic, started, started_by) VALUES (?, ?, ?)",
                     (topic, ts, started_by))
                 sid = cur.lastrowid
+                # Same transaction: a session and its session_start event exist together.
+                db.execute("INSERT INTO events (ts, session_id, source, event) "
+                           "VALUES (?, ?, 'session', 'session_start')", (ts, sid))
         except sqlite3.IntegrityError:
             open_ = self.open_session()
             raise SessionError(
@@ -104,8 +107,12 @@ class Store:
             if row is None:
                 raise SessionError("no session is open")
             # A stop can't end before the start (e.g. clock jumped back): clamp.
+            end = max(ts, row["started"])
             db.execute("UPDATE sessions SET ended = ?, ended_by = ? WHERE id = ?",
-                       (max(ts, row["started"]), ended_by, row["id"]))
+                       (end, ended_by, row["id"]))
+            db.execute("INSERT INTO events (ts, session_id, source, event, value) "
+                       "VALUES (?, ?, 'session', 'session_end', ?)",
+                       (end, row["id"], round(end - row["started"], 1)))
         return self.get_session(row["id"])
 
     def open_session(self) -> dict | None:

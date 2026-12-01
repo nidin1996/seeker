@@ -88,12 +88,30 @@ def test_events_stored_in_time_order_per_session(store):
     store.add_event(0.0, "camera", "present", confidence=0.97, session_id=sid)
     store.add_event(50.0, "activity", "category", value="study", session_id=sid)
     store.add_event(10.0, "camera", "present")             # outside any session
-    ev = store.events(sid)
+    ev = [e for e in store.events(sid) if e["source"] != "session"]
     assert [(e["ts"], e["event"]) for e in ev] == [(0.0, "present"), (30.0, "absent"),
                                                    (50.0, "category")]
     assert ev[0]["confidence"] == 0.97 and ev[2]["value"] == "study"
     assert [e["ts"] for e in store.events(None)] == [10.0]
-    assert store.get_session(sid)["event_count"] == 3
+    assert store.get_session(sid)["event_count"] == 4     # incl. session_start
+
+
+def test_start_and_stop_write_session_events(store):
+    sid = store.start_session("x", ts=100.0)["id"]
+    store.add_event(130.0, "camera", "absent", session_id=sid)
+    store.stop_session(ts=400.0)
+    ev = [(e["source"], e["event"], e["ts"], e["value"]) for e in store.events(sid)]
+    assert ev == [("session", "session_start", 100.0, None),
+                  ("camera", "absent", 130.0, None),
+                  ("session", "session_end", 400.0, 300.0)]    # value = duration s
+
+
+def test_refused_start_writes_no_event(store):
+    store.start_session("a", ts=1.0)
+    with pytest.raises(SessionError):
+        store.start_session("b", ts=2.0)
+    assert [e["event"] for e in store.events(1)] == ["session_start"]
+    assert store.events(2) == []
 
 
 def test_value_keeps_numbers_and_text(store):
