@@ -17,7 +17,7 @@ import psutil
 
 from analytics import signals as signals_mod
 from tracker.capture import Camera, cpu_temp_c
-from tracker.detectors.headpose import outside_screen
+from tracker.detectors.headpose import outside_screen, screen_for
 from tracker.events import look_away_debouncer, presence_debouncer
 from tracker.pipeline import Pipeline, apply_opencv_threads, load_config, load_detectors
 from tracker.store import Store
@@ -42,7 +42,11 @@ class Tracker:
         self.debouncer = presence_debouncer(self.cfg.get("events", {}).get("presence"))
         # look_away needs a calibrated screen range; without one it stays off.
         hp = self.cfg.get("detectors", {}).get("headpose", {})
-        self.screen = hp.get("screen") if hp.get("enabled") else None
+        events_method = hp.get("method", "baseline")
+        if events_method == "both":
+            events_method = hp.get("events_from", "baseline")
+        # Each method has its own calibrated range (screen / screen_full).
+        self.screen = screen_for(hp, events_method) if hp.get("enabled") else None
         self.look_away = look_away_debouncer(self.cfg.get("events", {}).get("look_away")) \
             if self.screen else None
         self._open_away = None           # (event id, monotonic start) of an unfinished look_away

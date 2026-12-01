@@ -212,3 +212,14 @@ def test_no_look_away_without_calibration(tmp_path):
     assert tr.look_away is None
     feed_head(tr, clock, 0.0, 20.0, yaw=60)
     assert look_aways(store) == []
+
+
+def test_look_away_uses_the_events_methods_own_range(tmp_path):
+    cfg = {**LA_CFG, "detectors": {"headpose": {"enabled": True, "method": "both", "events_from": "full",
+                                                "screen": {"yaw": [-90, 90], "pitch": [-90, 90]},
+                                                "screen_full": {"yaw": [-20, 20], "pitch": [-10, 15]}}}}
+    tr, store, clock, _ = make_la(tmp_path, cfg)
+    assert tr.screen == {"yaw": [-20, 20], "pitch": [-10, 15]}
+    feed_head(tr, clock, 0.0, 5.0, yaw=0)
+    feed_head(tr, clock, 5.0, 12.0, yaw=45)            # outside screen_full -> look_away
+    assert [e for e in look_aways(store)] == [(1_000_005.0, None)]
