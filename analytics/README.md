@@ -287,3 +287,39 @@ Cost: 10.0 fps, CPU 44.9% of one core, RSS 113 MB flat (+0.2 MB), max 47.2 °C. 
   | 0.3 | 0 | 1.48° | 950 ms (plain low-pass: too slow) |
 
   `min_cutoff 0.3, beta 0.01` meets the 2° target without extra delay on real turns. Suggested, not applied yet (CLAUDE.md: tuning never writes config without OK).
+
+---
+
+## Head pose: baseline vs full (step 2)
+
+```bash
+# config.yaml: detectors.headpose.method: both  (computes and logs both methods)
+python -m tracker.main
+python -m tracker.detectors.headpose calibrate     # one range PER METHOD from the same head movements
+python -m analytics.protocol look_away
+python -m analytics.report                         # includes the baseline-vs-full table
+```
+Each method's logged angles are **replayed** through the same look_away rule with **its own** calibrated range and scored against the same labels, so the two are compared on one recording. The ranges differ because the methods have different zero points (looking at the screen: baseline pitch ≈ +12°, full ≈ −4…−17°).
+
+### Result
+2026-12-01, session 6, calibrated 17:51 (`screen`: yaw −18.4…+17.0, pitch 1.1…22.1; `screen_full`: yaw −33.0…+36.5, pitch −16.9…+4.8):
+
+| | baseline (YuNet 5 points) | full (LBF 68 points + solvePnP) |
+|---|---|---|
+| look_away F1 (precision / recall) | **1.00** (1.00 / 1.00) | 0.67 (0.67 / 0.67): missed the left turn, 1 false alarm while still |
+| latency median | 6.8 s | 6.9 s |
+| jitter while still, smoothed yaw / pitch / roll | **1.74° / 1.33° / 0.46°** | 8.89° / 2.92° / 3.38° |
+| jitter raw yaw | 2.05° | 10.99° |
+| time per frame | 20 µs | LBF 11 ms per call, about 6.9 ms per face frame (every 2nd frame) |
+| memory / CPU | +0 | +74 MB, +6.7% of one core (2a) |
+
+The replayed baseline gives the same F1 and timing as the live look_away events of the run, which confirms the replay.
+
+### Why full lost
+- **Yaw is unstable even with the head still:** raw full yaw jumped between −26° and +27° while baseline stayed within ±1°. Frame-to-frame changes: median 4°, p95 19°, max **85°**.
+- **Sign flips on large turns:** during the right turn full yaw went −47° → **+52°** → −40°. That's `solvePnP`'s mirror ambiguity: with only 6 noisy landmarks and a generic face model, a mirrored pose fits almost as well.
+- **Pitch is fine:** looking at the lap clearly raises full's pitch. The weak part is yaw from LBF landmarks.
+- **Possible improvements** (not done): more landmark pairs in the 3D model (nose bridge, inner eye corners), running LBF on every frame, a different `solvePnP` solver (SQPnP), or rejecting poses that jump more than ~20° between frames. Each costs time to build and test, and baseline already meets the targets.
+
+### Recommendation
+**Keep baseline.** It meets the Definition-of-done targets (look_away F1 1.0, jitter ≤ 2°) at no extra cost; full is worse on every measure here and costs 74 MB and 6.7% CPU. The choice is `detectors.headpose.method` in `config.yaml`; full stays available (`method: full | both`) for a later study.
