@@ -78,10 +78,13 @@ def load_detectors(detectors_cfg: dict, size: tuple) -> list:
         elif name == "blink":
             from tracker.detectors.blink import BlinkDetector
             detectors.append(BlinkDetector(**opts))
+        elif name == "drowsy":
+            from tracker.detectors.drowsy import DrowsyDetector
+            detectors.append(DrowsyDetector(**opts))
         else:
             raise ValueError(f"unknown detector in config.yaml: {name}")
     # Run order matters: headpose reads presence's points from ctx.
-    order = {"presence": 0, "headpose": 1, "eyes": 2, "blink": 3}
+    order = {"presence": 0, "headpose": 1, "eyes": 2, "blink": 3, "drowsy": 4}
     names = {d.name for d in detectors}
     if "headpose" in names and "presence" not in names:
         raise ValueError("headpose needs presence enabled (it uses YuNet's 5 points)")
@@ -89,10 +92,12 @@ def load_detectors(detectors_cfg: dict, size: tuple) -> list:
         raise ValueError("eyes needs presence enabled (it uses YuNet's face box)")
     if "blink" in names and "eyes" not in names:
         raise ValueError("blink needs eyes enabled (it uses the EAR)")
+    if "drowsy" in names and "blink" not in names:
+        raise ValueError("drowsy needs blink enabled (it uses blink's open level and blink depth)")
     return sorted(detectors, key=lambda d: order.get(d.name, 99))
 
 
-EYE_DETECTORS = ("eyes", "blink")  # run on the fast eye path (EyePath), not in Pipeline
+EYE_DETECTORS = ("eyes", "blink", "drowsy")  # run on the fast eye path (EyePath), not in Pipeline
 
 
 def split_detectors(detectors) -> tuple[list, list]:
