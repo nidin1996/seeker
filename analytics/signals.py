@@ -88,12 +88,17 @@ def _headpose(r: dict) -> list[tuple[str, float | None]]:
     return rows
 
 
+EYE_MEASURES = ("lid_gap_right", "lid_gap_left", "eye_dark_right", "eye_dark_left")
+
+
 def _eyes(r: dict) -> list[tuple[str, float | None]]:
     """EAR per eye on every eye-path frame (blink.py / tune.py replay these), and the
     open-eye baseline once, on the frame it is set."""
     if not r.get("ok"):
         return []
     rows = [("ear_right", float(r["ear_right"])), ("ear_left", float(r["ear_left"]))]
+    # Candidate measures under comparison (analytics/tune.py measures); None = not measurable.
+    rows += [(n, float(r[n])) for n in EYE_MEASURES if r.get(n) is not None]
     if r.get("baseline_new"):
         rows.append(("ear_baseline", float(r["baseline"])))
     return rows

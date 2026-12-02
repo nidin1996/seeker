@@ -303,3 +303,15 @@ def test_blink_logs_its_duration_once(tmp_path):
     log.flush()
     got = [(x["detector"], x["name"], x["value"]) for x in rows(log) if x["detector"] == "blink"]
     assert got == [("blink", "blink_ms", 180.0)]
+
+
+def test_eye_path_logs_the_candidate_measures_when_present(tmp_path):
+    log, clock, _ = make(tmp_path)
+    r = eye_result(100.0)
+    r["results"]["eyes"].update(lid_gap_right=0.31, lid_gap_left=0.29, eye_dark_right=0.45,
+                                eye_dark_left=None)                  # not measurable: no row
+    log.log_result(r)
+    log.flush()
+    got = {x["name"]: x["value"] for x in rows(log)}
+    assert got == {"ear_right": 0.31, "ear_left": 0.29, "lid_gap_right": 0.31,
+                   "lid_gap_left": 0.29, "eye_dark_right": 0.45}
