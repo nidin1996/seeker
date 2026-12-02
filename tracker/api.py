@@ -105,13 +105,14 @@ def draw_overlay(img: np.ndarray, results: dict) -> None:
                 else f"calibrating {100 * e.get('baseline_progress', 0):.0f}%")
         cv2.putText(img, f"EAR R {e['ear_right']:.2f}  L {e['ear_left']:.2f}  {base}",
                     (6, img.shape[0] - 24), cv2.FONT_HERSHEY_SIMPLEX, 0.4, CYAN, 1, cv2.LINE_AA)
-        # candidate eye measures (mean of both eyes), to watch them while blinking
+        # lid_gap (mean of both eyes) and the blink threshold in use, to watch while blinking
         parts = []
-        for name, label in (("lid_gap", "gap"), ("eye_dark", "dark")):
-            vals = [e.get(f"{name}_{side}") for side in ("right", "left")]
-            vals = [v for v in vals if v is not None]
-            if vals:
-                parts.append(f"{label} {sum(vals) / len(vals):.2f}")
+        gaps = [v for v in (e.get("lid_gap_right"), e.get("lid_gap_left")) if v is not None]
+        if gaps:
+            parts.append(f"gap {sum(gaps) / len(gaps):.2f}")
+        b = results.get("blink") or {}
+        if b.get("k") is not None:
+            parts.append(f"k {b['k']:.2f} " + ("learned" if b.get("k_adapted") else "fixed"))
         if parts:
             cv2.putText(img, "  ".join(parts), (6, img.shape[0] - 40),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.4, CYAN, 1, cv2.LINE_AA)

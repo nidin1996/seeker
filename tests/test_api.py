@@ -268,14 +268,17 @@ def test_overlay_shows_blink_count_top_right():
     assert plain[2:18, 230:].max() == 0                   # blink off: no counter
 
 
-def test_overlay_shows_candidate_eye_measures():
+def test_overlay_shows_lid_gap_and_the_blink_k():
     img = np.zeros((240, 320, 3), np.uint8)
     eyes = {"ok": True, "ear_right": 0.3, "ear_left": 0.29, "baseline": 0.25, "points": [],
-            "frame_w": 640, "lid_gap_right": 0.3, "lid_gap_left": 0.28, "eye_dark_right": 0.5,
-            "eye_dark_left": None}
-    draw_overlay(img, {"presence": {"present": True, "confidence": 0.9, "box": None}, "eyes": eyes})
-    assert img[190:205, :200].max() > 0              # "gap .. dark .." line above the EAR line
+            "frame_w": 640, "lid_gap_right": 0.3, "lid_gap_left": None}
+    pres = {"present": True, "confidence": 0.9, "box": None}
+    draw_overlay(img, {"presence": pres, "eyes": eyes})
+    assert img[190:205, :200].max() > 0              # "gap .." line above the EAR line
+    with_k = np.zeros_like(img)
+    draw_overlay(with_k, {"presence": pres, "eyes": {**eyes, "lid_gap_right": None},
+                          "blink": {"ok": True, "count": 0, "k": 0.87, "k_adapted": True}})
+    assert with_k[190:205, :200].max() > 0           # "k 0.87 learned"
     bare = np.zeros_like(img)
-    draw_overlay(bare, {"presence": {"present": True, "confidence": 0.9, "box": None},
-                        "eyes": {**eyes, "lid_gap_right": None, "lid_gap_left": None, "eye_dark_right": None}})
-    assert bare[190:205, :200].max() == 0            # nothing measurable: no line
+    draw_overlay(bare, {"presence": pres, "eyes": {**eyes, "lid_gap_right": None}})
+    assert bare[190:205, :200].max() == 0            # nothing to show: no line
