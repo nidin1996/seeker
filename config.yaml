@@ -74,6 +74,18 @@ detectors:
     min_depth: 0.03       # a trough = smoothed EAR > 3% below the open level
     min_separation: 0.08  # the two groups (open wobble / blinks) must be this far apart
     k_range: [0.6, 0.92]  # learned k is kept inside this range
+  drowsy:
+    enabled: true         # needs blink; runs on the eye path after blink (step 3a, not tuned)
+    closed_fraction: 0.8  # closed = EAR below open x (1 - 0.8 x my typical blink depth): PERCLOS P80
+    window_s: 60          # PERCLOS = closed share of face time over the last 60 s
+    min_face_s: 30        # no PERCLOS until 30 s of face time is in the window
+    perclos_threshold: 0.15   # "very drowsy" level (Wierwille 1994); tuned on the drowsy protocol
+    rearm_margin: 0.03    # PERCLOS fires again only after dropping to 0.12
+    long_closure_ms: 500  # closures longer than this are logged (closure_ms)
+    drowsy_closure_ms: 1000   # a closure longer than this fires drowsy at once
+    cooldown_s: 10        # at most one drowsy event per 10 s
+    max_gap_s: 0.3        # face lost longer than this cancels a closure in progress
+    ref_hold_s: 10        # keep the last open level this long during a long closure
 
 events:
   presence:
