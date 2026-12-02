@@ -215,7 +215,8 @@ class FakeFace:
         self.present, self.away = present, away
 
     def process(self, frame, ts, ctx=None):
-        return {"present": self.present, "box": (4, 3, 8, 10) if self.present else None}
+        return {"present": self.present, "box": (4, 3, 8, 10) if self.present else None,
+                "points": [(5, 6), (9, 7), (7, 8), (6, 10), (8, 10)] if self.present else None}
 
 
 class FakeHead:
@@ -308,3 +309,23 @@ class FakeNet:
     """Minimal stand-in for the Face Mesh net, so load_detectors needs no model file."""
     def getUnconnectedOutLayersNames(self):
         return ("a", "b")
+
+
+def test_eye_path_passes_the_eye_line_scaled_to_the_full_frame():
+    from tracker.pipeline import EyePath
+    cam = FakeCamera()
+    face = Pipeline(cam, W, H, src_shape=SRC, detectors=[FakeFace()])
+    seen = {}
+
+    class Peek:
+        name = "eyes"
+
+        def process(self, frame, ts, ctx=None):
+            seen.update(ctx)
+            return {"ok": True}
+
+    path = EyePath(cam, face, [Peek()], src_shape=SRC)
+    cam.advance()
+    face.step()
+    path.step()
+    assert seen["eye_line"] == ((10.0, 12.0), (18.0, 14.0))      # YuNet eye points x2

@@ -265,8 +265,8 @@ class EyePath:
         self._thread = None
 
     def face_ctx(self, ts: float, frame_w: int) -> dict:
-        """{"face_box": (x, y, w, h) in frame pixels, "away": bool | None}, or {} if no
-        recent face on the face path."""
+        """{"face_box": (x, y, w, h) in frame pixels, "away": bool | None, "eye_line":
+        ((x, y), (x, y)) eye centres in frame pixels if known}, or {} if no recent face."""
         face_ts, res = self.face.latest_results()
         p = res.get("presence") or {}
         if not p.get("present") or not p.get("box") or abs(ts - face_ts) > self.max_box_age_s:
@@ -274,7 +274,10 @@ class EyePath:
         s = frame_w / self.face.size[0]          # YuNet box is in processing-size pixels
         box = tuple(int(round(v * s)) for v in p["box"])
         head = res.get("headpose") or {}
-        return {"face_box": box, "away": head.get("away") if head.get("ok") else None}
+        out = {"face_box": box, "away": head.get("away") if head.get("ok") else None}
+        if p.get("points"):                      # YuNet's two eye centres: to level the eye crop
+            out["eye_line"] = tuple((px * s, py * s) for px, py in p["points"][:2])
+        return out
 
     def step(self) -> dict | None:
         t0 = time.perf_counter()
