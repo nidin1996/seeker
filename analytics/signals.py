@@ -111,7 +111,18 @@ def _blink(r: dict) -> list[tuple[str, float | None]]:
     return [("blink_ms", float(b["duration_ms"]))] if b else []
 
 
-EXTRACTORS = {"presence": _presence, "headpose": _headpose, "eyes": _eyes, "blink": _blink}
+def _drowsy(r: dict) -> list[tuple[str, float | None]]:
+    """PERCLOS once a second (it changes slowly) and the length of each closure > 500 ms."""
+    rows = []
+    if r.get("perclos_log") and r.get("perclos") is not None:
+        rows.append(("perclos", float(r["perclos"])))
+    if r.get("closure"):
+        rows.append(("closure_ms", float(r["closure"]["duration_ms"])))
+    return rows
+
+
+EXTRACTORS = {"presence": _presence, "headpose": _headpose, "eyes": _eyes, "blink": _blink,
+              "drowsy": _drowsy}
 
 
 def _temp_c() -> float | None:
