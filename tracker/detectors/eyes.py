@@ -34,6 +34,11 @@ more measures were compared on session 9 (analytics/README.md):
   0.43, no blink signal. At 192 px the eye is ~30 px wide, so the sampled box doesn't sit
   reliably on the iris.
 blink.py uses EAR, the published standard.
+- lower_lid (step 3b): how far the middle of the LOWER lid (145 / 374) sits below the line
+  between the eye corners, / eye width. Looking down and closing both lower the upper lid,
+  so EAR can't tell them apart; but looking down moves the lower lid down with the gaze,
+  while closing leaves it in place (the upper lid comes down to meet it). The drowsy
+  protocol's closure and look-down cues measure whether Face Mesh tracks this.
 The crop is rotated so the eye line (YuNet's two eye points) is level, as Google's own
 pipeline does: the model was trained on level faces.
 
@@ -79,6 +84,18 @@ def lid_gap(pts, idx) -> float | None:
     up, low, c0, c1 = (np.asarray(pts[i], np.float64) for i in idx)
     width = np.linalg.norm(c1 - c0)
     return float(np.linalg.norm(up - low) / width) if width > 1e-6 else None
+
+
+def lower_lid(pts, idx) -> float | None:
+    """Distance of the lower-lid middle below the corner line / eye width (idx = upper,
+    lower, corner, corner). Positive = below the line. Needs the level crop's points."""
+    _, low, c0, c1 = (np.asarray(pts[i], np.float64) for i in idx)
+    d = c1 - c0
+    width = np.linalg.norm(d)
+    if width < 1e-6:
+        return None
+    down = np.array([-d[1], d[0]]) / width           # perpendicular to the corner line, +y side
+    return float(np.dot(low - c0, down) / width)
 
 
 def crop_matrix(box, eye_line=None, size: int = MESH_SIZE, scale: float = CROP_SCALE) -> np.ndarray:
@@ -193,6 +210,7 @@ class EyesDetector:
         ear = (right + left) / 2
         became_ready = self.baseline.add(ts, ear, use=ctx.get("away") is not True)
         gap_r, gap_l = lid_gap(pts, RIGHT_LID), lid_gap(pts, LEFT_LID)
+        low_r, low_l = lower_lid(pts, RIGHT_LID), lower_lid(pts, LEFT_LID)
         Mi = cv2.invertAffineTransform(M)                 # crop pixels -> frame pixels
         eye_pts = pts[EYE_POINTS] @ Mi[:, :2].T + Mi[:, 2]
         return {
@@ -204,6 +222,7 @@ class EyesDetector:
             "face_score": score,
             # second measure (None if not measurable this frame)
             "lid_gap_right": gap_r, "lid_gap_left": gap_l,
+            "lower_lid_right": low_r, "lower_lid_left": low_l,   # closure vs looking down (3b)
             # 12 eye points (frame pixels) for the /stream overlay only; never stored
             "points": eye_pts.tolist(),
             "frame_w": frame.shape[1],                 # so the overlay can scale the points
