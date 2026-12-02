@@ -489,3 +489,9 @@ First live minute (no protocol): open-eye medians were EAR 0.27, lid_gap 0.31 an
 - Head pitch during them was normal (~10°), so the head wasn't tilting down. They may be real closures, eye rubbing, or looking down at the keyboard with the eyes only, which lowers the lids just as much. EAR alone can't tell these apart.
 - 17 closure events in 36 min is too many for a normal session. The drowsy protocol (3b) gives the ground truth to tune `drowsy_closure_ms`, the PERCLOS threshold and the closed line.
 
+### 3b: closure or a glance at the keyboard?
+Looking at the keyboard is normal behaviour that varies from day to day, so the detector has to cope with it; I don't change how I work for it. Both a glance down and a closure lower the upper lid, so EAR can't tell them apart.
+- **Hypothesis:** looking down moves the **lower** lid down with the gaze, while closing leaves it in place.
+- **Measure:** `lower_lid` = distance of the lower-lid middle (mesh 145 / 374) below the line between the eye corners, divided by eye width. It is logged per eye. In the first 30 s live, with eyes open, it was about 0.12–0.14.
+- **Test:** `python -m analytics.protocol drowsy` (~5 min) cues 9 closures (1, 2, 3 s) and 3 looks at the keyboard (3 s, eyes open) in random order, then 30 s of heavy blinks and 60 s of normal blinks. Every action is an exact interval label.
+
