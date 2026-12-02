@@ -33,7 +33,7 @@ I'm building this to learn, so explain *why* when you choose a model, threshold 
 
 ## Git: commit every changed file
 - **One commit per changed file**, message `<file>: <what changed>` in the imperative; add a body explaining *why* when it isn't obvious.
-- Check `git status` first and stage only that file (`git add <file>`), never `git add -A`. Never commit the venv, `.env`, images, model files, generated reports, profiles' raw results or the SQLite database.
+- Check `git status` first and stage only that file (`git add <file>`), never `git add -A`. Never commit the venv, `.env`, images, model files, generated reports, profiles' raw results or the SQLite database. Exception: hand-made artwork such as the cover `seeker.svg` (vector, no camera content).
 - If a change only makes sense with another file (e.g. module + its test), say so and commit them together.
 - **Don't push**: I push myself.
 - **Edit CLAUDE.md here on the Pi** (or tell Claude what to change). Pasting in a copy from elsewhere overwrites rules added in between.
