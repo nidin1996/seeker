@@ -472,3 +472,20 @@ First live minute (no protocol): open-eye medians were EAR 0.27, lid_gap 0.31 an
 
 - **Blink rate is read from ordinary sessions** (`python -m analytics.tune rate [session]`: blinks per minute of face time, per 5-min block, with the k in use), not from a protocol. Expected roughly 15–17/min at rest and lower at a screen; fps and the rest are tuned in Part C.
 - Cost after removing eye_dark: eye path 26.6 ms per frame (p50).
+
+## Drowsiness (Part B, step 3)
+`tracker/detectors/drowsy.py`, on the eye path after blink.
+- **Closed** is relative to my own blinks: EAR < open level × (1 − 0.8 × typical blink depth), with the blink depth taken from blink.py's learned "blink" group. Face Mesh never draws a fully shut eye, so P80 can't mean "EAR at 20% of open".
+- **PERCLOS** = closed share of face time over 60 s. **Closures** > 500 ms are logged; > 1 s, or PERCLOS ≥ 0.15, fires `drowsy`. Frames with the head off screen are skipped.
+
+### 3a replay on earlier sessions (2026-12-02, untuned)
+| session | PERCLOS median / p95 / max | closures > 500 ms | drowsy events |
+|---|---|---|---|
+| 10, work, 36 min | 0.063 / 0.133 / 0.201 | 58 | 18 (17 closure, 1 PERCLOS) |
+| 9, blink protocol, 2 min | 0.045 / 0.105 / 0.116 | 1 | 1 |
+
+- The closed line sat at 0.83 × open.
+- The long "closures" in session 10 went deep, as deep as real eyes-shut: 2–3 s at 0.44–0.77 × open.
+- Head pitch during them was normal (~10°), so the head wasn't tilting down. They may be real closures, eye rubbing, or looking down at the keyboard with the eyes only, which lowers the lids just as much. EAR alone can't tell these apart.
+- 17 closure events in 36 min is too many for a normal session. The drowsy protocol (3b) gives the ground truth to tune `drowsy_closure_ms`, the PERCLOS threshold and the closed line.
+
