@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="seeker.svg" alt="Seeker" width="100%">
+  <img src="seeker.svg" alt="Seeker" width="80%">
 </p>
 
 # Seeker
 
-An attention tracker for my own ADHD self-insight. A webcam on a Raspberry Pi 4 notices when I'm at the desk, when I look away, how often I blink and when I get tired. It shows the patterns across days so I can build habits that work for me.
+An attention tracker for my attention self-insight. A webcam on a Raspberry Pi 4 notices when I'm at the desk, when I look away, how often I blink and when I get tired. It shows the patterns across days so I can build habits that work for me. This can be used to expand the behavior pattern. The end goal of the project would be understand the head turns and blink rate when I am sitting at the desk. This can be extended into a project of behviorial science.
 
 It is a self-insight tool, **not a diagnosis**.
 
