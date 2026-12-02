@@ -4,6 +4,7 @@ against the protocol's ground truth, and SUGGEST the best settings.
     python -m analytics.tune blink              # latest blink protocol run
     python -m analytics.tune blink <session_id>
     python -m analytics.tune measures [<id>]    # which eye measure shows blinks best?
+    python -m analytics.tune rate [<id>]        # blinks/min of any session (default: latest)
 
 Why replay: the tracker logs the raw EAR of every eye frame (analytics/signals.py). The
 blink detector's `update()` is pure arithmetic, so feeding the logged EAR through it gives
@@ -88,8 +89,8 @@ def print_table(rows: list[dict], keys=("k", "min_cutoff"), top: int = 12) -> No
 
 # --- eye measures: which one shows blinks best? -----------------------------------------
 # Each candidate is logged per eye (analytics/signals.py); the two eyes are averaged.
-MEASURES = {"ear": ("ear_right", "ear_left"), "lid_gap": ("lid_gap_right", "lid_gap_left"),
-            "eye_dark": ("eye_dark_right", "eye_dark_left")}
+# (eye_dark was compared too and removed after session 9: AUC 0.43.)
+MEASURES = {"ear": ("ear_right", "ear_left"), "lid_gap": ("lid_gap_right", "lid_gap_left")}
 REF_S = (2.5, 0.3)    # open level = median from 2.5 s to 0.3 s before the moment
 DIP_S = (-0.3, 1.1)   # where a blink answering a beep can be (as in metrics: -0.3 .. grace + 0.3)
 
@@ -163,6 +164,58 @@ def print_measures(rows: list[dict]) -> None:
               f"{r['control_dip_p90']:13.2f}{r['beeps_above_control_p90']:13.2f}{r['n']:7d}{r['n_control']:9d}")
 
 
+# --- blink rate of any session (normal work, other protocols) -------------------------------
+# Why: a protocol that cues blinks makes blinking unnatural, so the natural rate is read from
+# ordinary sessions. Replays the logged EAR with the current config (adaptive k included).
+MAX_STEP_S = 0.5      # gaps between eye frames longer than this are time without a face
+
+
+def blink_rate(ear: list[tuple[float, float]], params: dict, block_s: float = 300.0) -> dict:
+    """Blinks per minute of face time, overall and per block of block_s (session time), with
+    the k the detector used (median per block, and how much of the time it was learned)."""
+    det = BlinkDetector(**{k: v for k, v in params.items() if k != "enabled"})
+    t0 = ear[0][0] if ear else 0.0
+    blocks: dict = {}
+    last = None
+    for ts, e in ear:
+        r = det.update(ts, e)
+        b = blocks.setdefault(int((ts - t0) // block_s), {"face_s": 0.0, "blinks": 0, "k": [], "learned": 0})
+        if last is not None and 0 < ts - last <= MAX_STEP_S:
+            b["face_s"] += ts - last
+        last = ts
+        b["blinks"] += r["blink"] is not None
+        b["k"].append(r["k"])
+        b["learned"] += r["k_adapted"]
+    rows = []
+    for i in sorted(blocks):
+        b = blocks[i]
+        rows.append({"start_min": i * block_s / 60, "face_min": b["face_s"] / 60, "blinks": b["blinks"],
+                     "per_min": b["blinks"] / (b["face_s"] / 60) if b["face_s"] >= 30 else None,
+                     "k_median": float(np.median(b["k"])), "learned": b["learned"] / len(b["k"])})
+    face = sum(r["face_min"] for r in rows)
+    total = sum(r["blinks"] for r in rows)
+    return {"face_min": face, "blinks": total, "per_min": total / face if face >= 0.5 else None, "blocks": rows}
+
+
+def print_rate(sid: int, res: dict, live: int) -> None:
+    print(f"blink rate on session {sid}: {res['face_min']:.1f} min with a face, {res['blinks']} blinks "
+          f"(replayed with the current config; live events: {live})\n")
+    print(f"{'from min':>9}{'face min':>10}{'blinks':>8}{'per min':>9}{'k':>7}{'learned':>9}")
+    for r in res["blocks"]:
+        print(f"{r['start_min']:9.0f}{r['face_min']:10.1f}{r['blinks']:8d}{_f(r['per_min'], 1):>9}"
+              f"{r['k_median']:7.3f}{r['learned']:9.0%}")
+    print(f"\noverall: {_f(res['per_min'], 1)} blinks/min")
+
+
+def latest_ear_session(db) -> int | None:
+    with closing(sqlite3.connect(db)) as c:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='signals'").fetchone():
+            return None                      # the tracker never logged signals here
+        row = c.execute("SELECT session_id FROM signals WHERE detector = 'eyes' AND name = 'ear_right' "
+                        "AND session_id IS NOT NULL ORDER BY ts DESC LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
 def latest_run(db, protocol: str) -> int | None:
     with closing(sqlite3.connect(db)) as c:
         has = c.execute("SELECT 1 FROM sqlite_master WHERE name='protocol_runs'").fetchone()
@@ -175,12 +228,25 @@ def main(argv=None) -> int:
     from tracker.pipeline import load_config
     parser = argparse.ArgumentParser(prog="python -m analytics.tune",
                                      description="Replay logged signals with other settings; suggest values.")
-    parser.add_argument("detector", choices=["blink", "measures"],
-                        help="blink: tune blink.py settings; measures: compare the eye measures")
-    parser.add_argument("session_id", type=int, nargs="?", help="default: the latest run of its protocol")
+    parser.add_argument("detector", choices=["blink", "measures", "rate"],
+                        help="blink: tune blink.py settings; measures: compare the eye measures; "
+                             "rate: blinks/min of a session")
+    parser.add_argument("session_id", type=int, nargs="?",
+                        help="default: the latest blink protocol run (rate: the latest session with EAR)")
     args = parser.parse_args(argv)
     cfg = load_config()
     db = PROJECT_ROOT / cfg.get("store", {}).get("path", "data/seeker.db")
+    if args.detector == "rate":
+        sid = args.session_id or latest_ear_session(db)
+        ear = load_measures(db, sid)["ear"] if sid is not None else []
+        if not ear:
+            print("No session with logged EAR yet: run the tracker during a session", file=sys.stderr)
+            return 1
+        with closing(sqlite3.connect(db)) as c:
+            live = c.execute("SELECT count(*) FROM events WHERE session_id = ? AND event = 'blink'",
+                             (sid,)).fetchone()[0]
+        print_rate(sid, blink_rate(ear, cfg.get("detectors", {}).get("blink", {})), live)
+        return 0
     sid = args.session_id or latest_run(db, "blink")
     if sid is None:
         print("No blink protocol run yet: python -m analytics.protocol blink", file=sys.stderr)

@@ -127,8 +127,55 @@ def test_load_measures_averages_both_eyes(tmp_path):
     log = SignalLogger(store.path, session_id=lambda: 4, wall=lambda: 0.0, mono=lambda: 0.0)
     log.log_result({"ts": 1.0, "seq": 1, "ms": 1, "path": "eye", "results": {"eyes": {
         "ok": True, "ear_right": 0.2, "ear_left": 0.3, "ear": 0.25, "lid_gap_right": 0.4,
-        "lid_gap_left": 0.2, "eye_dark_right": 0.5, "eye_dark_left": None}}})
+        "lid_gap_left": None}}})
     log.flush()
     m = load_measures(store.path, 4)
-    assert m["ear"] == [(1.0, pytest.approx(0.25))] and m["lid_gap"] == [(1.0, pytest.approx(0.3))]
-    assert m["eye_dark"] == []                        # one eye missing: no average
+    assert m["ear"] == [(1.0, pytest.approx(0.25))]
+    assert m["lid_gap"] == []                         # one eye missing: no average
+    assert set(m) == {"ear", "lid_gap"}               # eye_dark removed (session 9: no signal)
+
+
+# --- blink rate of any session ---------------------------------------------------------------
+def test_blink_rate_per_minute_of_face_time_and_per_block():
+    from analytics.tune import blink_rate
+    ear = []
+    for i in range(int(600 * 15)):                    # 10 min at 15 fps, a blink every 4 s
+        t = i / 15
+        if 300 <= t < 360:                            # 1 min without a face: no samples
+            continue
+        ear.append((t, 0.12 if (t % 4.0) >= 2.0 and (t % 4.0) < 2.0 + 4 / 15 else 0.22))
+    res = blink_rate(ear, BASE)
+    assert res["face_min"] == pytest.approx(9.0, abs=0.05)
+    assert res["per_min"] == pytest.approx(15.0, abs=0.5)
+    assert [r["start_min"] for r in res["blocks"]] == [0.0, 5.0]
+    assert res["blocks"][1]["face_min"] == pytest.approx(4.0, abs=0.05)
+    assert res["blocks"][0]["k_median"] == 0.8        # clean data: one group, fixed k
+
+
+def test_cli_rate_on_the_latest_session_with_ear(tmp_path, monkeypatch, capsys):
+    import analytics.tune as tune
+    import tracker.pipeline as pipeline
+    from analytics.signals import SignalLogger
+    from tracker.store import Store
+    store = Store(tmp_path / "r.db")
+    sid = store.start_session("work", ts=0.0)["id"]
+    log = SignalLogger(store.path, session_id=lambda: sid, wall=lambda: 0.0, mono=lambda: 0.0)
+    for t, e in session().ear:
+        log.log_result({"ts": t, "seq": 1, "ms": 1, "path": "eye",
+                        "results": {"eyes": {"ok": True, "ear_right": e, "ear_left": e, "ear": e}}})
+    log.flush()
+    monkeypatch.setattr(pipeline, "load_config", lambda: {"store": {"path": str(store.path)},
+                                                          "detectors": {"blink": BASE}})
+    assert tune.main(["rate"]) == 0
+    out = capsys.readouterr().out
+    assert f"blink rate on session {sid}" in out and "blinks/min" in out
+
+
+def test_cli_rate_without_ear(tmp_path, monkeypatch, capsys):
+    import analytics.tune as tune
+    import tracker.pipeline as pipeline
+    from tracker.store import Store
+    Store(tmp_path / "n.db")
+    monkeypatch.setattr(pipeline, "load_config", lambda: {"store": {"path": str(tmp_path / "n.db")}})
+    assert tune.main(["rate"]) == 1
+    assert "No session with logged EAR" in capsys.readouterr().err
