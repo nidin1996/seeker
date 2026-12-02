@@ -96,3 +96,47 @@ def test_count_and_process_with_eye_results():
 def test_invalid_k_is_rejected():
     with pytest.raises(ValueError):
         BlinkDetector(k=1.2)
+
+
+# --- adaptive k (Otsu on trough depths) ----------------------------------------------------
+def test_otsu_cut_splits_two_groups_and_refuses_one():
+    from tracker.detectors.blink import otsu_cut
+    two = [0.03, 0.04, 0.05, 0.04, 0.06] * 4 + [0.20, 0.25, 0.30, 0.22] * 3
+    cut = otsu_cut(two)
+    assert 0.06 < cut < 0.20
+    assert otsu_cut([0.03, 0.04, 0.05, 0.06] * 10) is None          # one group: no clear blinks
+    assert otsu_cut([0.03, 0.30] * 5) is None                       # too few troughs (10 < 20)
+
+
+def person(open_ear, closed, seconds=150, seed=0):
+    """Open-eye noise plus a 4-frame blink every 3 s (blink starts at 3, 6, 9 ... s)."""
+    starts = [3.0 * i for i in range(1, int(seconds / 3))]
+    return starts, series(seconds, open_ear=open_ear, noise=0.006 * open_ear / 0.22,
+                          dips=[(s, 4, closed) for s in starts], seed=seed)
+
+
+@pytest.mark.parametrize("open_ear, closed", [(0.30, 0.20), (0.20, 0.165)])
+def test_adaptive_k_finds_each_persons_blinks(open_ear, closed):
+    """Two people: deep blinks (0.67 x open) and shallow ones (0.82 x open, which the
+    fixed k 0.8 misses). After warm-up the learned k catches every blink of both."""
+    starts, samples = person(open_ear, closed)
+    det = BlinkDetector()
+    blinks = run(det, samples)
+    assert det.k_adapted and 0.6 <= det.k <= 0.92
+    late = [s for s in starts if s > 90]                             # well after warm-up
+    found = [s for s in late if any(abs(b["ts"] - s) <= 0.15 for b in blinks)]
+    assert found == late
+    assert len(blinks) <= len(starts)                                # no extra blinks from noise
+
+
+def test_shallow_blinks_are_missed_with_adaptive_off():
+    starts, samples = person(0.20, 0.165)
+    det = BlinkDetector(adaptive=False)
+    assert len(run(det, samples)) < len(starts) / 2
+    assert det.k == 0.8 and not det.k_adapted
+
+
+def test_fixed_k_until_enough_troughs():
+    det = BlinkDetector()
+    out = [det.update(t, e) for t, e in series(10, noise=0.01, seed=2)]
+    assert out[-1]["k"] == 0.8 and out[-1]["k_adapted"] is False
