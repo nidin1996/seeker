@@ -251,3 +251,82 @@ def test_blink_yaml_loads():
     assert len(beep_steps) == 1 and beep_steps[0].beep_label == "blink"
     assert len(beep_steps[0].beep_offsets) == 30                   # CLAUDE.md: 30 beeps
     assert 31 * 2 <= beep_steps[0].duration_s <= 31 * 5            # random 2-5 s gaps
+
+
+# --- cue steps (drowsy protocol) -------------------------------------------------------------
+CUE_YAML = """
+name: cues
+seed: 3
+steps:
+  - {say: "warm up", label: present, duration_s: 4}
+  - say: "follow the cues"
+    label: present
+    gap_s: [6, 9]
+    warn_s: 2
+    cues:
+      - {label: eyes_closed, say: "CLOSE your eyes", hold_s: [1, 2, 3]}
+      - {label: look_down, say: "Look DOWN at the keyboard", hold_s: [3]}
+"""
+
+
+def test_cue_step_has_every_hold_in_random_order_with_gaps_in_range(tmp_path):
+    f = tmp_path / "cues.yaml"
+    f.write_text(CUE_YAML)
+    step = load_protocol(str(f)).steps[1]
+    got = sorted((c.label, round(c.end - c.start, 6)) for c in step.cues)
+    assert got == [("eyes_closed", 1), ("eyes_closed", 2), ("eyes_closed", 3), ("look_down", 3)]
+    ends = [0.0] + [c.end for c in step.cues]
+    gaps = [c.start - e for c, e in zip(step.cues, ends)] + [step.duration_s - step.cues[-1].end]
+    assert all(6 <= g <= 9 for g in gaps)
+    orders = {tuple(c.end - c.start for c in load_protocol(str(f)).steps[1].cues)}
+    f.write_text(CUE_YAML.replace("seed: 3", "seed: 4"))
+    orders.add(tuple(c.end - c.start for c in load_protocol(str(f)).steps[1].cues))
+    assert len(orders) == 2                                          # the order is shuffled
+
+
+def test_cue_step_warns_beeps_and_writes_an_interval_label_per_action(tmp_path):
+    f = tmp_path / "cues.yaml"
+    f.write_text(CUE_YAML)
+    p = load_protocol(str(f))
+    r, store, out, beeps, clock = run(tmp_path, p)
+    assert r.run()["status"] == "completed"
+    start2 = p.prepare_s + 4
+    cues = p.steps[1].cues
+    rows = db_rows(store, "SELECT label, ts_start, ts_end FROM labels WHERE label != 'present' ORDER BY ts_start")
+    assert [x["label"] for x in rows] == [c.label for c in cues]
+    assert [x["ts_start"] for x in rows] == pytest.approx([1_000_000 + start2 + c.start for c in cues])
+    assert [x["ts_end"] for x in rows] == pytest.approx([1_000_000 + start2 + c.end for c in cues])
+    # step 1 start, then per action: start beep, stop beep, second stop beep 0.3 s later; then "done"
+    expected = [p.prepare_s]
+    for c in cues:
+        expected += [start2 + c.start, start2 + c.end, start2 + c.end + 0.3]
+    expected.append(start2 + p.steps[1].duration_s)
+    assert beeps == pytest.approx(expected)
+    text = out.getvalue()
+    assert text.count("next: CLOSE your eyes") == 3 and "next: Look DOWN at the keyboard for 3 s" in text
+
+
+@pytest.mark.parametrize("step, message", [
+    ('{say: x, label: present, gap_s: [6, 9], cues: []}', "non-empty"),
+    ('{say: x, label: present, gap_s: [1, 9], warn_s: 2, cues: [{label: look_down, say: y, hold_s: [3]}]}', "warn_s"),
+    ('{say: x, label: present, gap_s: [6, 9], cues: [{label: nap, say: y, hold_s: [3]}]}', "cue label"),
+    ('{say: x, label: present, gap_s: [6, 9], cues: [{label: look_down, say: y, hold_s: [0]}]}', "hold_s"),
+    ('{say: x, label: present, gap_s: [6, 9], cues: [{label: look_down, hold_s: [3]}]}', "label, say and hold_s"),
+])
+def test_bad_cue_steps_give_clear_errors(tmp_path, step, message):
+    f = tmp_path / "bad.yaml"
+    f.write_text(f"name: bad\nsteps:\n  - {step}\n")
+    with pytest.raises(ProtocolError, match=message):
+        load_protocol(str(f))
+
+
+def test_drowsy_yaml_loads():
+    p = load_protocol("drowsy")
+    assert p.name == "drowsy" and p.grace_s == 0.5
+    assert [s.label for s in p.steps] == ["present", "present", "heavy_blinks", "normal_blinks"]
+    cues = p.steps[1].cues
+    closed = sorted(round(c.end - c.start) for c in cues if c.label == "eyes_closed")
+    assert closed == [1, 1, 1, 2, 2, 2, 3, 3, 3]                    # CLAUDE.md: closed 1, 2 and 3 s
+    assert [round(c.end - c.start) for c in cues if c.label == "look_down"] == [3, 3, 3]
+    assert p.steps[2].duration_s == 30 and p.steps[3].duration_s == 60
+    assert 4 * 60 < p.total_s < 7 * 60

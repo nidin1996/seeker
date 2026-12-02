@@ -18,6 +18,13 @@ metrics.py applies the event rules (absent needs >= 10 s) when it scores the det
 Beep steps (e.g. the blink protocol): `beeps: 30, gap_s: [2, 5], beep_label: blink` beeps
 30 times at random 2-5 s gaps and writes an INSTANT label (ts_end NULL) at each beep.
 The gaps are drawn when the protocol is loaded, so the run's length is known up front.
+
+Cue steps (e.g. the drowsy protocol): `cues: [{label, say, hold_s: [1, 2, 3]}, ...]` with
+`gap_s: [6, 9]` and `warn_s: 2`. Every hold of every cue becomes one action, in random order.
+`warn_s` before each action the terminal shows what comes next ("CLOSE your eyes for 2 s"),
+while the eyes are still open and on the screen; one beep = start, two beeps = stop. Each
+action writes an INTERVAL label from its start beep to its stop beep. Beeps, because the
+eyes may be shut or on the keyboard.
 """
 
 import argparse
@@ -36,7 +43,11 @@ import numpy as np
 import yaml
 
 PROTOCOLS_DIR = Path(__file__).resolve().parent / "protocols"
-ALLOWED_LABELS = {"present", "absent", "look_away", "still", "blink", "drowsy"}  # still = on screen, holding still (jitter)
+# still = on screen, holding still (jitter); eyes_closed / look_down / heavy_blinks /
+# normal_blinks = the drowsy protocol's cues and segments
+ALLOWED_LABELS = {"present", "absent", "look_away", "still", "blink", "drowsy",
+                  "eyes_closed", "look_down", "heavy_blinks", "normal_blinks"}
+DOUBLE_BEEP_S = 0.3     # gap between the two beeps that mean "stop"
 TRACKER_MAX_AGE_S = 20  # newest health row must be younger than this (written every 10 s)
 
 SCHEMA = """
@@ -68,12 +79,22 @@ class ProtocolError(Exception):
 
 # --- protocol files ----------------------------------------------------------------
 @dataclass
+class Cue:
+    label: str
+    say: str
+    start: float                                        # s after the step's start
+    end: float
+
+
+@dataclass
 class Step:
     say: str
     label: str
     duration_s: float
     beep_label: str | None = None                       # beep steps: instant label per beep
     beep_offsets: list[float] = field(default_factory=list)   # s after the step's start
+    cues: list[Cue] = field(default_factory=list)       # cue steps: interval label per action
+    warn_s: float = 2.0
 
 
 @dataclass
@@ -105,6 +126,9 @@ def load_protocol(name_or_path: str) -> Protocol:
     for i, s in enumerate(steps_raw, 1):
         if "beeps" in (s or {}):
             steps.append(_beep_step(p.name, i, s, rng))
+            continue
+        if "cues" in (s or {}):
+            steps.append(_cue_step(p.name, i, s, rng))
             continue
         missing = {"say", "label", "duration_s"} - set(s or {})
         if missing:
@@ -142,6 +166,44 @@ def _beep_step(fname: str, i: int, s: dict, rng) -> Step:
     gaps = rng.uniform(gap[0], gap[1], n + 1)
     offsets = np.cumsum(gaps[:-1]).tolist()
     return Step(str(s["say"]), s["label"], float(gaps.sum()), s["beep_label"], offsets)
+
+
+def _cue_step(fname: str, i: int, s: dict, rng) -> Step:
+    """Every hold of every cue is one action; the actions come in random order with a
+    random gap of gap_s before each one and after the last. The gap must leave room for
+    the warning (gap_s[0] > warn_s)."""
+    missing = {"say", "label", "cues", "gap_s"} - set(s)
+    if missing:
+        raise ProtocolError(f"{fname} step {i}: missing {', '.join(sorted(missing))}")
+    if s["label"] not in ALLOWED_LABELS:
+        raise ProtocolError(f"{fname} step {i}: unknown label {s['label']!r}")
+    warn, gap = s.get("warn_s", 2.0), s["gap_s"]
+    if not isinstance(warn, (int, float)) or warn < 0:
+        raise ProtocolError(f"{fname} step {i}: warn_s must be a number >= 0")
+    if (not isinstance(gap, list) or len(gap) != 2 or not all(isinstance(g, (int, float)) for g in gap)
+            or not warn < gap[0] <= gap[1]):
+        raise ProtocolError(f"{fname} step {i}: gap_s must be [min, max] with warn_s < min <= max")
+    actions = []
+    for c in s["cues"] if isinstance(s["cues"], list) else []:
+        if not isinstance(c, dict) or {"label", "say", "hold_s"} - set(c):
+            raise ProtocolError(f"{fname} step {i}: each cue needs label, say and hold_s")
+        if c["label"] not in ALLOWED_LABELS:
+            raise ProtocolError(f"{fname} step {i}: unknown cue label {c['label']!r}")
+        holds = c["hold_s"] if isinstance(c["hold_s"], list) else [c["hold_s"]]
+        if not holds or not all(isinstance(h, (int, float)) and h > 0 for h in holds):
+            raise ProtocolError(f"{fname} step {i}: hold_s must be numbers > 0")
+        actions += [(c["label"], str(c["say"]), float(h)) for h in holds]
+    if not actions:
+        raise ProtocolError(f"{fname} step {i}: cues must be a non-empty list")
+    order = rng.permutation(len(actions))
+    gaps = rng.uniform(gap[0], gap[1], len(actions) + 1)
+    t, cues = 0.0, []
+    for k, j in enumerate(order):
+        label, say, hold = actions[j]
+        t += float(gaps[k])
+        cues.append(Cue(label, say, t, t + hold))
+        t += hold
+    return Step(str(s["say"]), s["label"], t + float(gaps[-1]), cues=cues, warn_s=float(warn))
 
 
 # --- labels table ---------------------------------------------------------------------
@@ -231,7 +293,7 @@ class Runner:
             starts = np.cumsum([0.0] + [s.duration_s for s in p.steps]) + mono0 + p.prepare_s
             for i, step in enumerate(p.steps):
                 step_start = starts[i]
-                if not step.beep_offsets:                # in a beep step every beep means "act now"
+                if not step.beep_offsets and not step.cues:   # there every beep means "act now"
                     self.beep()
                 self._say(f"[{i + 1}/{len(p.steps)}]  {step.say}   ({step.duration_s:.0f} s, "
                           f"label: {step.label})")
@@ -240,6 +302,18 @@ class Runner:
                     self.beep()                          # the instant label is the beep's time
                     labels.append((step.beep_label, to_wall(starts[i] + off), None))
                     add_label(self.db, step.beep_label, labels[-1][1], None, sid, "protocol", run_id)
+                for k, cue in enumerate(step.cues, 1):
+                    self._wait_until(starts[i] + cue.start - step.warn_s, "      next action in")
+                    self._say(f"      ({k}/{len(step.cues)}) next: {cue.say} for {cue.end - cue.start:.0f} s"
+                              f"  (start at the beep, stop at the double beep)")
+                    self._wait_until(starts[i] + cue.start, "      ")
+                    self.beep()
+                    self._wait_until(starts[i] + cue.end, "      ")
+                    self.beep()
+                    self.sleep(DOUBLE_BEEP_S)
+                    self.beep()
+                    labels.append((cue.label, to_wall(starts[i] + cue.start), to_wall(starts[i] + cue.end)))
+                    add_label(self.db, cue.label, labels[-1][1], labels[-1][2], sid, "protocol", run_id)
                 self._wait_until(starts[i + 1], "      ")
                 labels.append((step.label, to_wall(starts[i]), to_wall(starts[i + 1])))
                 add_label(self.db, step.label, labels[-1][1], labels[-1][2], sid, "protocol", run_id)
