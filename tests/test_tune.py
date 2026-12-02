@@ -101,3 +101,34 @@ def test_cli_without_a_blink_run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pipeline, "load_config", lambda: {"store": {"path": str(tmp_path / "e.db")}})
     assert tune.main(["blink"]) == 1
     assert "python -m analytics.protocol blink" in capsys.readouterr().err
+
+
+# --- eye measures comparison -----------------------------------------------------------------
+def test_dip_depth_and_separability_rank_a_clear_measure_above_a_noisy_one():
+    import numpy as np
+    from analytics.tune import compare_measures
+    d = session()                                    # beeps at 20/24/28/32, dips 0.4 s later
+    rng = np.random.default_rng(3)
+    clear = [(t, 0.5 if not any(b + 0.4 <= t < b + 0.7 for b in (20, 24, 28, 32)) else 0.1) for t, _ in d.ear]
+    noisy = [(t, 0.22 + rng.normal(0, 0.03)) for t, _ in d.ear]
+    rows = compare_measures(d, {"clear": clear, "noisy": noisy, "missing": []})
+    assert [r["measure"] for r in rows] == ["clear", "noisy", "missing"]
+    assert rows[0]["auc"] == 1.0 and rows[0]["beep_dip_median"] == pytest.approx(0.8)
+    assert rows[0]["beeps_above_control_p90"] == 1.0
+    assert rows[1]["auc"] < 1.0                       # noise only (with 4 beeps AUC itself is noisy)
+    assert rows[2] == {"measure": "missing", "n": 0}
+
+
+def test_load_measures_averages_both_eyes(tmp_path):
+    from analytics.signals import SignalLogger
+    from analytics.tune import load_measures
+    from tracker.store import Store
+    store = Store(tmp_path / "m.db")
+    log = SignalLogger(store.path, session_id=lambda: 4, wall=lambda: 0.0, mono=lambda: 0.0)
+    log.log_result({"ts": 1.0, "seq": 1, "ms": 1, "path": "eye", "results": {"eyes": {
+        "ok": True, "ear_right": 0.2, "ear_left": 0.3, "ear": 0.25, "lid_gap_right": 0.4,
+        "lid_gap_left": 0.2, "eye_dark_right": 0.5, "eye_dark_left": None}}})
+    log.flush()
+    m = load_measures(store.path, 4)
+    assert m["ear"] == [(1.0, pytest.approx(0.25))] and m["lid_gap"] == [(1.0, pytest.approx(0.3))]
+    assert m["eye_dark"] == []                        # one eye missing: no average
