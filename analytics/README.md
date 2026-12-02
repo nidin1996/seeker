@@ -443,3 +443,32 @@ python -m analytics.tune measures          # which eye measure shows blinks best
 The crop is now rotated so the eye line is level, using YuNet's eye points, as the model expects.
 
 First live minute (no protocol): open-eye medians were EAR 0.27, lid_gap 0.31 and eye_dark 0.59, with eye_dark's 5th percentile at 0.27. Cost: eye path 29 ms per frame (was 27), CPU about 103% of one core.
+
+### Second run: session 9, 2026-12-02, level crop, three measures
+`python -m analytics.tune measures` (dip = 1 − lowest / open level, at each beep vs at random moments ≥ 1.5 s from a beep):
+
+| measure | AUC | beep dip (median) | no-beep dip (median) | no-beep p90 |
+|---|---|---|---|---|
+| ear | 0.75 (session 7: 0.65) | 0.27 | 0.07 | 0.31 |
+| lid_gap | 0.75 | 0.26 | 0.07 | 0.31 |
+| eye_dark | 0.43 | 0.04 | 0.04 | 0.13 |
+
+- **The level crop helped EAR** (0.65 → 0.75). lid_gap is no better than EAR.
+- **eye_dark has no blink signal.** At 192 px the eye is ~30 px wide, so the sampled box doesn't sit reliably on the iris. Removed.
+- **The no-beep dips are two groups, not noise:** dip depth 0–0.1 at 43 of 87 moments, 0.15–0.5 at 38. A no-beep window is 1.4 s long; at a natural blink every 3–4 s, ~40% of windows hold one. So most "false alarms" in the blink score are probably real, uncued blinks. The protocol's ground truth only knows the cued ones, and a protocol that cues blinks makes blinking unnatural anyway.
+- 5 of 30 beeps had a dip below 0.12: likely blinks too quick for ~15 fps (Part C).
+
+### Decision (2026-12-02): EAR, a learned k, rate from ordinary sessions
+- **Measure:** EAR (published standard; lid_gap stays logged for later comparisons).
+- **Threshold:** learned per person and session instead of a fixed k (blink.py, `adaptive`). Every trough of smoothed EAR > 3% below the open level is recorded with its depth; over 3 min they fall into "open-eye wobble" and "blink". Otsu's method puts the cut between them (k = 1 − cut, kept in 0.6–0.92). With < 20 troughs or groups < 0.08 apart, k 0.8 is the fallback.
+- Replayed on the logged EAR, the learned k settled without any ground truth where the tuning grid had put it:
+
+| session | k | cued blinks found | blinks/min (incl. 30 cued) |
+|---|---|---|---|
+| 7 | fixed 0.8 | 7 / 30 | 7.2 |
+| 7 | learned, median 0.871 | 17 / 30 | 13.9 |
+| 9 | fixed 0.8 | 13 / 30 | 16.7 |
+| 9 | learned, median 0.875 | 19 / 30 | 23.9 |
+
+- **Blink rate is read from ordinary sessions** (`python -m analytics.tune rate [session]`: blinks per minute of face time, per 5-min block, with the k in use), not from a protocol. Expected roughly 15–17/min at rest and lower at a screen; fps and the rest are tuned in Part C.
+- Cost after removing eye_dark: eye path 26.6 ms per frame (p50).
