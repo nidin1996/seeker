@@ -27,6 +27,8 @@ So k is learned from my own eyes instead of fixed:
     - It is used only with >= `min_dips` troughs in the last `adapt_window_s` and when the
       two groups' means are >= `min_separation` apart; otherwise the configured k is the
       fallback (start, short sessions, or no clear blinks).
+    - `blink_depth` = median depth of the troughs above the cut (my typical blink), or None.
+      drowsy.py uses it to say what "80% closed" means for my eyes.
 
 At 15 fps durations come in steps of ~67 ms, so a very fast blink may last one frame
 (67 ms) and be dropped by min_ms; the blink protocol measures how often that happens.
@@ -98,6 +100,7 @@ class BlinkDetector:
         self._trough: float | None = None    # deepest depth of the trough in progress
         self.k = self.k_fixed
         self.k_adapted = False
+        self.blink_depth: float | None = None
 
     def _adapt(self, ts: float) -> None:
         """Re-learn k from the recent trough depths (Otsu); fall back to k_fixed."""
@@ -105,10 +108,11 @@ class BlinkDetector:
             self._troughs.popleft()
         cut = otsu_cut([d for _, d in self._troughs], self.min_dips, self.min_separation)
         if not self.adaptive or cut is None:
-            self.k, self.k_adapted = self.k_fixed, False
+            self.k, self.k_adapted, self.blink_depth = self.k_fixed, False, None
         else:
             self.k = min(max(1.0 - cut, self.k_range[0]), self.k_range[1])
             self.k_adapted = True
+            self.blink_depth = statistics.median(d for _, d in self._troughs if d > cut)
 
     def _track_trough(self, ts: float, depth: float) -> None:
         if depth > self.min_depth:
@@ -152,6 +156,7 @@ class BlinkDetector:
             self._dip_start = None
             self._hist.append((ts, smooth))
         return {"ok": True, "ear_smooth": smooth, "ref": ref, "k": self.k, "k_adapted": self.k_adapted,
+                "blink_depth": self.blink_depth,
                 "in_dip": self._dip_start is not None, "blink": blink, "count": self.count}
 
     def process(self, frame, ts: float, ctx: dict | None = None) -> dict:

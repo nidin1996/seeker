@@ -123,6 +123,7 @@ def test_adaptive_k_finds_each_persons_blinks(open_ear, closed):
     det = BlinkDetector()
     blinks = run(det, samples)
     assert det.k_adapted and 0.6 <= det.k <= 0.92
+    assert 1 - det.k < det.blink_depth < 1 - closed / open_ear + 0.02   # typical blink, deeper than the cut
     late = [s for s in starts if s > 90]                             # well after warm-up
     found = [s for s in late if any(abs(b["ts"] - s) <= 0.15 for b in blinks)]
     assert found == late
@@ -139,4 +140,4 @@ def test_shallow_blinks_are_missed_with_adaptive_off():
 def test_fixed_k_until_enough_troughs():
     det = BlinkDetector()
     out = [det.update(t, e) for t, e in series(10, noise=0.01, seed=2)]
-    assert out[-1]["k"] == 0.8 and out[-1]["k_adapted"] is False
+    assert out[-1]["k"] == 0.8 and out[-1]["k_adapted"] is False and out[-1]["blink_depth"] is None
