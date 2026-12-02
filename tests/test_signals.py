@@ -305,14 +305,16 @@ def test_blink_logs_its_duration_once(tmp_path):
     assert got == [("blink", "blink_ms", 180.0)]
 
 
-def test_eye_path_logs_lid_gap_when_present(tmp_path):
+def test_eye_path_logs_lid_gap_and_lower_lid_when_present(tmp_path):
     log, clock, _ = make(tmp_path)
     r = eye_result(100.0)
-    r["results"]["eyes"].update(lid_gap_right=0.31, lid_gap_left=None)   # not measurable: no row
+    r["results"]["eyes"].update(lid_gap_right=0.31, lid_gap_left=None,      # not measurable: no row
+                                lower_lid_right=0.12, lower_lid_left=0.1)
     log.log_result(r)
     log.flush()
     got = {x["name"]: x["value"] for x in rows(log)}
-    assert got == {"ear_right": 0.31, "ear_left": 0.29, "lid_gap_right": 0.31}
+    assert got == {"ear_right": 0.31, "ear_left": 0.29, "lid_gap_right": 0.31,
+                   "lower_lid_right": 0.12, "lower_lid_left": 0.1}
 
 
 def test_drowsy_logs_perclos_once_a_second_and_each_long_closure(tmp_path):
