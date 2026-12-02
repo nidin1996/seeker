@@ -401,3 +401,45 @@ The open-eye baseline came out at 0.215 (Face Mesh units).
   - require a dip of 100–500 ms.
 
   With d-prime 2.3 this has to be tuned on the blink protocol (`tune.py`).
+
+---
+
+## Blink protocol and eye measures (Part B, step 2)
+
+```bash
+python -m analytics.protocol blink         # 15 s free, then 30 beeps at random 2-5 s: blink once per beep
+python -m analytics.report                 # HTML: EAR lane, beep ticks, matched / missed / false blinks
+python -m analytics.tune blink             # replay logged EAR with 27 settings (k x smoothing), suggest
+python -m analytics.tune measures          # which eye measure shows blinks best (AUC)
+```
+
+### First run: session 7, 2026-12-01 22:02, EAR, k 0.8
+| | live | best replayed (k 0.875, min_cutoff 6) | target |
+|---|---|---|---|
+| recall / precision | 0.23 / 0.70 | 0.63 / 0.56 | ≥ 0.9 / ≥ 0.9 |
+| F1 | 0.35 | 0.59 | |
+| blink-rate error | 11.0/min | 2.2/min | ≤ 2/min |
+
+- **Replay = live:** replaying the logged EAR with the live settings gave exactly the live result (7 TP, 3 FP, 23 FN), so `tune.py` can be trusted.
+- **Why no threshold fixes it:**
+  - At the beeps, EAR typically fell only to **0.81× the open level**, for 1–2 frames.
+  - At random no-beep moments it fell to 0.92× typically and to 0.85× often.
+  - Six beeps showed no dip at all.
+  - `tune.py measures` gives EAR an **AUC of 0.65**: blink dips barely stand out from noise.
+- **Likely causes:**
+  - The face model never draws a fully closed eye: a 5 s closure gave only 0.72–0.77×.
+  - At ~16.5 fps (one frame per 60 ms), a quick blink's closed phase fits in one frame or falls between two. The frame rate is left for the Part C pipeline study.
+- **Decision (2026-12-02):**
+  - Don't adopt the tuned `k`. A fixed blink range doesn't fit everyone, and strained or tired eyes blink differently.
+  - First find a better eye measure. Then decide how blink.py's threshold should adapt to the person.
+
+### Candidate measures (logged from now on)
+| measure | what | why it might be better |
+|---|---|---|
+| `ear` | 2 eyelid pairs / eye width | baseline |
+| `lid_gap` | middle eyelid points (159–145, 386–374) / eye width | the middle of the lid moves most |
+| `eye_dark` | 1 − mean(eye-centre box) / mean(cheek box below), from the pixels | iris visible vs eyelid skin: doesn't depend on where the model puts the lid; a ratio, so lighting cancels |
+
+The crop is now rotated so the eye line is level, using YuNet's eye points, as the model expects.
+
+First live minute (no protocol): open-eye medians were EAR 0.27, lid_gap 0.31 and eye_dark 0.59, with eye_dark's 5th percentile at 0.27. Cost: eye path 29 ms per frame (was 27), CPU about 103% of one core.
