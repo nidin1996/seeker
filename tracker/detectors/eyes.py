@@ -25,16 +25,15 @@ puts its eye points (Face Mesh open ~0.20), which is why thresholds use the base
 Naming is the PERSON's side (as in YuNet): mesh 33/160/158/133/153/144 = right eye
 (image left), 362/385/387/263/373/380 = left eye (image right).
 
-Eye-openness MEASURES (step 2, under comparison; tune.py measures picks one for blink.py).
-The first blink protocol (session 7) showed EAR moves too little in a blink (median dip to
-0.81 x open, AUC 0.73 against no-blink windows). So two more measures are computed from
-the same frame:
-- lid_gap: only the middle eyelid points (mesh 159-145 / 386-374) / eye width. The middle
-  of the lid moves most; EAR averages it with the outer pairs, which move less.
-- eye_dark: 1 - mean(eye centre) / mean(cheek just below the eye), from the PIXELS. Open:
-  the dark iris/pupil shows (high value); closed: eyelid skin, about as bright as the
-  cheek (near 0). It doesn't depend on where the model believes the lid is, and as a ratio
-  lighting cancels. Glasses glare can disturb it: the study will show.
+Eye-openness measures (step 2). The first blink protocol (session 7) showed EAR moves
+too little in a blink (AUC 0.65 against no-blink moments). So the crop was levelled and two
+more measures were compared on session 9 (analytics/README.md):
+- lid_gap: only the middle eyelid points (mesh 159-145 / 386-374) / eye width. AUC 0.75,
+  the same as EAR on the level crop; still logged so later runs can compare again.
+- eye_dark (1 - eye-centre brightness / cheek brightness, from pixels) was removed: AUC
+  0.43, no blink signal. At 192 px the eye is ~30 px wide, so the sampled box doesn't sit
+  reliably on the iris.
+blink.py uses EAR, the published standard.
 The crop is rotated so the eye line (YuNet's two eye points) is level, as Google's own
 pipeline does: the model was trained on level faces.
 
@@ -60,11 +59,9 @@ CROP_SCALE = 1.5                                  # crop side = 1.5 x the face b
 RIGHT_EYE = [33, 160, 158, 133, 153, 144]         # person's right eye, image left
 LEFT_EYE = [362, 385, 387, 263, 373, 380]
 EYE_POINTS = RIGHT_EYE + LEFT_EYE                 # the 12 points for the /stream overlay
-# Middle of the upper / lower lid and the two corners, per eye (for lid_gap and eye_dark).
+# Middle of the upper / lower lid and the two corners, per eye (for lid_gap).
 RIGHT_LID = (159, 145, 33, 133)
 LEFT_LID = (386, 374, 362, 263)
-DARK_CENTRE = (0.20, 0.12)    # eye-centre box half-size, in eye widths (about the iris)
-DARK_CHEEK = (0.25, 0.12, 0.55)   # cheek box half-size and its offset below the eye centre
 MIN_FACE_SCORE = 0.5                              # the model's own "is this a face" output
 
 
@@ -82,30 +79,6 @@ def lid_gap(pts, idx) -> float | None:
     up, low, c0, c1 = (np.asarray(pts[i], np.float64) for i in idx)
     width = np.linalg.norm(c1 - c0)
     return float(np.linalg.norm(up - low) / width) if width > 1e-6 else None
-
-
-def _box_mean(img, cx, cy, hw, hh) -> float | None:
-    h, w = img.shape[:2]
-    x0, x1 = max(0, int(round(cx - hw))), min(w, int(round(cx + hw)) + 1)
-    y0, y1 = max(0, int(round(cy - hh))), min(h, int(round(cy + hh)) + 1)
-    if x1 <= x0 or y1 <= y0:
-        return None
-    return float(img[y0:y1, x0:x1].mean())
-
-
-def eye_darkness(img, corner0, corner1) -> float | None:
-    """1 - mean(eye centre box) / mean(cheek box below it), on a level crop. Open eye:
-    dark iris -> high; closed: lid skin ~ cheek -> about 0. None if a box is outside."""
-    (x0, y0), (x1, y1) = corner0, corner1
-    w = float(np.hypot(x1 - x0, y1 - y0))
-    if w < 2:
-        return None
-    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    centre = _box_mean(img, cx, cy, DARK_CENTRE[0] * w, DARK_CENTRE[1] * w)
-    cheek = _box_mean(img, cx, cy + DARK_CHEEK[2] * w, DARK_CHEEK[0] * w, DARK_CHEEK[1] * w)
-    if centre is None or cheek is None or cheek < 1:
-        return None
-    return 1.0 - centre / cheek
 
 
 def crop_matrix(box, eye_line=None, size: int = MESH_SIZE, scale: float = CROP_SCALE) -> np.ndarray:
@@ -220,8 +193,6 @@ class EyesDetector:
         ear = (right + left) / 2
         became_ready = self.baseline.add(ts, ear, use=ctx.get("away") is not True)
         gap_r, gap_l = lid_gap(pts, RIGHT_LID), lid_gap(pts, LEFT_LID)
-        dark_r = eye_darkness(self._crop, pts[RIGHT_LID[2]], pts[RIGHT_LID[3]])
-        dark_l = eye_darkness(self._crop, pts[LEFT_LID[2]], pts[LEFT_LID[3]])
         Mi = cv2.invertAffineTransform(M)                 # crop pixels -> frame pixels
         eye_pts = pts[EYE_POINTS] @ Mi[:, :2].T + Mi[:, 2]
         return {
@@ -231,9 +202,8 @@ class EyesDetector:
             "baseline_new": became_ready,              # True on the one frame it is set
             "baseline_progress": self.baseline.progress,
             "face_score": score,
-            # candidate measures (None if not measurable this frame)
+            # second measure (None if not measurable this frame)
             "lid_gap_right": gap_r, "lid_gap_left": gap_l,
-            "eye_dark_right": dark_r, "eye_dark_left": dark_l,
             # 12 eye points (frame pixels) for the /stream overlay only; never stored
             "points": eye_pts.tolist(),
             "frame_w": frame.shape[1],                 # so the overlay can scale the points
