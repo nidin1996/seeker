@@ -1,10 +1,12 @@
 # Drowsy protocol: ground truth for drowsy.py (closures, PERCLOS) and for telling a
 # closure from a glance down at the keyboard (lower_lid).
 #   1. warm-up: blink.py learns k and my typical blink depth (needs ~20 troughs)
-#   2. cues in random order: eyes closed 1, 2 and 3 s (three each) and three 3 s looks
+#   2. cues in random order: eyes closed 2, 3 and 4 s (three each) and three 3 s looks
 #      down at the keyboard with eyes open (negative controls: no drowsy event expected).
 #      The next action is shown 2 s ahead; one beep = start, two beeps = stop.
 #   3. slow heavy blinks (PERCLOS should rise), 4. normal blinking (no event expected)
+# No 1 s closures: reaction to the beeps and EAR smoothing cut ~0.5-0.8 s, and 1 s sits right on
+# drowsy_closure_ms, so it is neither a clear positive nor a clear negative (run 9, session 12).
 # Labels are the true state from beep to beep; grace_s covers the reaction to a beep.
 name: drowsy
 description: Normal work, then close your eyes or look at the keyboard when cued, then heavy and normal blinking.
@@ -17,7 +19,7 @@ steps:
     gap_s: [6, 9]
     warn_s: 2
     cues:
-      - {label: eyes_closed, say: "CLOSE your eyes",                       hold_s: [1, 1, 1, 2, 2, 2, 3, 3, 3]}
+      - {label: eyes_closed, say: "CLOSE your eyes",                       hold_s: [2, 2, 2, 3, 3, 3, 4, 4, 4]}
       - {label: look_down,   say: "Look DOWN at the keyboard, eyes open", hold_s: [3, 3, 3]}
   - {say: "Blink SLOWLY and HEAVILY, as if very tired (about 1 s closed each time)", label: heavy_blinks, duration_s: 30}
   - {say: "Look at the screen and blink normally", label: normal_blinks, duration_s: 60}

@@ -326,7 +326,7 @@ def test_drowsy_yaml_loads():
     assert [s.label for s in p.steps] == ["present", "present", "heavy_blinks", "normal_blinks"]
     cues = p.steps[1].cues
     closed = sorted(round(c.end - c.start) for c in cues if c.label == "eyes_closed")
-    assert closed == [1, 1, 1, 2, 2, 2, 3, 3, 3]                    # CLAUDE.md: closed 1, 2 and 3 s
+    assert closed == [2, 2, 2, 3, 3, 3, 4, 4, 4]                    # CLAUDE.md: closed 2, 3 and 4 s
     assert [round(c.end - c.start) for c in cues if c.label == "look_down"] == [3, 3, 3]
     assert p.steps[2].duration_s == 30 and p.steps[3].duration_s == 60
     assert 4 * 60 < p.total_s < 7 * 60
