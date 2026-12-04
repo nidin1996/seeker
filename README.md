@@ -18,7 +18,7 @@ It is a self-insight tool, **not a diagnosis**.
 | A. Foundations | capture pipeline, presence, events, store, sessions | done |
 | B. Detectors | head pose, eyes and blinks, drowsiness, scored against ground truth | in progress |
 | C. Pipeline study | best resolution and fps per webcam + machine; auto-profile | |
-| D. Daily use | focus and hyperfocus, patterns, dashboard, nudges | |
+| D. Daily use | focus and hyperfocus, patterns of blink rate and head movement, dashboard | |
 
 ## Quick start
 ```bash
