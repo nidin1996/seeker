@@ -23,6 +23,12 @@ blink k and `blink_depth` (how far my typical blink dips below the open level).
              threshold, and no two events come within `cooldown_s`: one tired stretch, one
              event.
 
+Data only by default (`events=False`, decided 2026-12-04): PERCLOS and closure lengths are
+logged, but no `drowsy` event fires. Two drowsy protocol runs (sessions 12 and 14) showed that
+Face Mesh EAR can't tell a closure from a glance down at the keyboard: the best closure rule
+that caught 13 of 15 closures also fired on 3 of 6 glances (analytics/README.md). The numbers
+stay so PERCLOS can be tuned later; `events=True` brings the event back.
+
 Frames with the head off screen (ctx["away"], e.g. looking at the lap) are skipped like
 frames without a face: looking down narrows the eyes, which EAR can't tell from closing.
 
@@ -44,7 +50,7 @@ class DrowsyDetector:
                  perclos_threshold: float = 0.15, rearm_margin: float = 0.03,
                  long_closure_ms: float = 500, drowsy_closure_ms: float = 1000,
                  cooldown_s: float = 10.0, max_gap_s: float = 0.3, ref_hold_s: float = 10.0,
-                 log_every_s: float = 1.0, **_ignored):
+                 log_every_s: float = 1.0, events: bool = False, **_ignored):
         if not 0 < closed_fraction <= 1:
             raise ValueError("drowsy closed_fraction must be in (0, 1]")
         self.closed_fraction, self.window_s, self.min_face_s = closed_fraction, window_s, min_face_s
@@ -52,6 +58,7 @@ class DrowsyDetector:
         self.long_closure_ms, self.drowsy_closure_ms = long_closure_ms, drowsy_closure_ms
         self.cooldown_s, self.max_gap_s, self.ref_hold_s = cooldown_s, max_gap_s, ref_hold_s
         self.log_every_s = log_every_s
+        self.events = events                 # False: log PERCLOS and closures, fire no event
         self.count = 0                       # drowsy events since start (for /stream)
         self.reset()
 
@@ -76,6 +83,8 @@ class DrowsyDetector:
         return self._closed_s / self._face_s if self._face_s >= self.min_face_s else None
 
     def _event(self, ts: float, at: float, reason: str, perclos, closure_ms=None) -> dict | None:
+        if not self.events:
+            return None
         if self._last_event is not None and ts - self._last_event < self.cooldown_s:
             return None
         self._last_event = ts
