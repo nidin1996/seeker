@@ -114,7 +114,7 @@ A `FakeClock` whose `sleep()` advances time instantly, so a 4-minute protocol ru
 | `test_cue_step_has_every_hold_in_random_order_with_gaps_in_range` | Every hold of every cue becomes one action; gaps are 6–9 s; another seed gives another order | Closures and look-downs can't be anticipated |
 | `test_cue_step_warns_beeps_and_writes_an_interval_label_per_action` | Each action is announced ("next: CLOSE your eyes"), starts with one beep and stops with two (0.3 s apart), and writes an interval label exactly from start to stop | Exact ground truth even with eyes shut |
 | `test_bad_cue_steps_give_clear_errors` (×5) | Empty cues, a gap shorter than the warning, an unknown cue label, hold 0 and a cue without `say` are refused with a clear message | Protocol mistakes fail at load time |
-| `test_drowsy_yaml_loads` | `drowsy.yaml`: closures of 1, 2, 3 s three times each, three 3 s look-downs, 30 s heavy blinks, 60 s normal blinks, 4–7 min in all | The protocol CLAUDE.md describes, plus the look-down controls |
+| `test_drowsy_yaml_loads` | `drowsy.yaml`: closures of 2, 3, 4 s three times each, three 3 s look-downs, 30 s heavy blinks, 60 s normal blinks, 4–7 min in all | The protocol CLAUDE.md describes, plus the look-down controls |
 
 ### `test_labels.py`: `analytics/labels.py` (optional hotkey labeller)
 Only the key logic (`LabelRecorder`), with fake timestamps; no keyboard needed.
@@ -150,7 +150,7 @@ A temporary database, a fake clock (`wall = 1,000,000 + mono`) and fake presence
 | `test_health_has_fps_eye_when_the_eye_path_runs` | 15 fps eye frames next to 10 fps face frames give `fps_eye` 15.0 and `fps_face` 10.0 | Both rates are visible in the health table |
 | `test_blink_logs_its_duration_once` | A blink adds one `blink_ms` row; frames without a blink add none | Blink durations next to the EAR rows |
 | `test_drowsy_logs_perclos_once_a_second_and_each_long_closure` | `perclos` only on frames flagged for logging (and not while it is `None`); one `closure_ms` row per long closure | PERCLOS trend without 15 rows a second |
-| `test_eye_path_logs_lid_gap_and_lower_lid_when_present` | `lid_gap_*` and `lower_lid_*` rows are logged next to EAR; an unmeasurable value adds no row | The data `tune.py measures` compares |
+| `test_eye_path_logs_lid_gap_when_present` | `lid_gap_*` rows are logged next to EAR; an unmeasurable value adds no row; the removed `lower_lid` is not logged | The data `tune.py measures` compares |
 
 ### `test_headpose.py`: `tracker/detectors/headpose.py` (baseline: angles from YuNet's 5 points)
 `face()` builds the 5 points of a model face (eye distance 1, nose depth `k_yaw`, eye-to-mouth height `k_yaw/k_pitch`), rotates it by known angles and projects it, so the right answer is known.
@@ -204,9 +204,8 @@ A temporary database, a fake clock (`wall = 1,000,000 + mono`) and fake presence
 | `test_real_model_runs_if_downloaded` | The real `face_landmark.tflite` loads in `cv2.dnn` and runs on a blank frame (skipped if not downloaded) | The model file and OpenCV's TFLite reader work together |
 | `test_missing_model_file_gives_a_clear_error` | A missing model file names `get_models` | Easy fix on a fresh checkout |
 | `test_lid_gap_is_middle_opening_over_width` | Middle-lid distance 9 / eye width 30 gives 0.3; zero width gives `None` | The `lid_gap` measure |
-| `test_lower_lid_is_signed_distance_below_the_corner_line` | Lower lid 3 px below a 30 px corner line gives 0.1, above gives a negative value, distance is perpendicular on a tilted line, zero width gives `None` | The `lower_lid` measure for closure vs looking down |
 | `test_crop_matrix_levels_the_eye_line_and_centres_the_face` | A tilted eye line comes out level, at scale 0.8, with the face centre at (96, 96); without an eye line it is the old plain crop | The level crop the model expects |
-| `test_detector_returns_lid_gap_and_maps_points_back_when_tilted` | With a tilted crop: lid_gap 0.3 per eye, lower_lid 0.15, no `eye_dark` any more, and eye points map back to the frame exactly | Overlay points stay right after rotating |
+| `test_detector_returns_lid_gap_and_maps_points_back_when_tilted` | With a tilted crop: lid_gap 0.3 per eye, no `eye_dark` or `lower_lid` any more, and eye points map back to the frame exactly | Overlay points stay right after rotating |
 
 ### `test_blink.py`: `tracker/detectors/blink.py` (blinks from EAR dips)
 `series()` builds an EAR series at 15 fps with a known open level, optional drift and noise, and closed frames at known times, so the right blinks are known.
@@ -229,7 +228,7 @@ A temporary database, a fake clock (`wall = 1,000,000 + mono`) and fake presence
 | `test_fixed_k_until_enough_troughs` | 10 s of open eyes: k stays at the fixed 0.8 and `blink_depth` is `None` | Fallback before there is enough data |
 
 ### `test_drowsy.py`: `tracker/detectors/drowsy.py` (PERCLOS and long closures)
-Smoothed EAR at 15 fps with open level 0.25 and blink depth 0.32 given directly, so the closed line (0.186) and every closure are known.
+Smoothed EAR at 15 fps with open level 0.25 and blink depth 0.32 given directly, so the closed line (0.186) and every closure are known. The detector is data only by default (`events=False`); the event tests turn events on.
 
 | Test | What it checks | Why it matters |
 |---|---|---|
@@ -242,6 +241,7 @@ Smoothed EAR at 15 fps with open level 0.25 and blink depth 0.32 given directly,
 | `test_closed_line_follows_my_blink_depth_or_k` | Closed line = open × (1 − 0.8 × blink depth), or open × k before the depth is learned; 0.9 × open is not closed | "80% closed" relative to my own blinks |
 | `test_reference_is_held_through_a_long_closure_then_expires` | When blink loses its open level mid-closure, the last one is used for up to 10 s | Long closures are still measured |
 | `test_process_reads_blink_results_and_logs_perclos_once_a_second` | `process()` reads `ctx["blink"]`; PERCLOS is flagged for logging about once a second; a failed blink frame or a head off screen gives `ok: False` | The detector interface on the eye path; looking down isn't judged |
+| `test_by_default_closures_and_perclos_are_logged_but_no_event_fires` | Default detector, a 12 s closure: one 12000 ms closure, PERCLOS above 0.15 and logged once a second, but no `drowsy` event | Data only (2026-12-04): EAR can't tell a closure from a glance down |
 | `test_invalid_closed_fraction_is_rejected` | `closed_fraction` 0 raises `ValueError` | Config mistakes fail at start-up |
 
 ### `test_filters.py`: `tracker/filters.py` (One-Euro filter)
@@ -392,7 +392,7 @@ Uses `FakeCamera`, a stand-in for `Camera.get_latest(out)` that returns a 64x48 
 
 ## Latest results
 
-**2026-12-02**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0, YuNet and Face Mesh models present: **292 passed in 6.28 s**
+**2026-12-04**: Raspberry Pi 4, Python 3.13.5, pytest 9.2.0, YuNet and Face Mesh models present: **292 passed in 6.30 s**
 
 ```
 tests/test_api.py::test_parts_are_valid_320x240_jpegs PASSED             [  0%]
@@ -443,38 +443,38 @@ tests/test_drowsy.py::test_closure_and_perclos_within_cooldown_give_one_event PA
 tests/test_drowsy.py::test_closed_line_follows_my_blink_depth_or_k PASSED [ 15%]
 tests/test_drowsy.py::test_reference_is_held_through_a_long_closure_then_expires PASSED [ 16%]
 tests/test_drowsy.py::test_process_reads_blink_results_and_logs_perclos_once_a_second PASSED [ 16%]
-tests/test_drowsy.py::test_invalid_closed_fraction_is_rejected PASSED    [ 16%]
+tests/test_drowsy.py::test_by_default_closures_and_perclos_are_logged_but_no_event_fires PASSED [ 16%]
+tests/test_drowsy.py::test_invalid_closed_fraction_is_rejected PASSED    [ 17%]
 tests/test_events.py::test_present_after_3_s_not_before PASSED           [ 17%]
 tests/test_events.py::test_no_repeated_events_while_state_holds PASSED   [ 17%]
-tests/test_events.py::test_absent_after_10_s_but_not_after_9_9_s PASSED  [ 17%]
+tests/test_events.py::test_absent_after_10_s_but_not_after_9_9_s PASSED  [ 18%]
 tests/test_events.py::test_single_missed_frame_does_not_reset_present_count PASSED [ 18%]
 tests/test_events.py::test_miss_of_half_a_second_does_reset_present_count PASSED [ 18%]
-tests/test_events.py::test_single_false_face_frame_does_not_reset_absent_count PASSED [ 18%]
+tests/test_events.py::test_single_false_face_frame_does_not_reset_absent_count PASSED [ 19%]
 tests/test_events.py::test_gap_restarts_the_count_and_does_not_duplicate_events PASSED [ 19%]
 tests/test_events.py::test_gap_is_not_counted_as_absence PASSED          [ 19%]
-tests/test_events.py::test_protocol_timeline_sit_leave_return PASSED     [ 19%]
+tests/test_events.py::test_protocol_timeline_sit_leave_return PASSED     [ 20%]
 tests/test_events.py::test_irregular_frame_rate_gives_same_events PASSED [ 20%]
 tests/test_events.py::test_first_event_can_be_absent PASSED              [ 20%]
-tests/test_events.py::test_timestamps_must_not_go_backwards PASSED       [ 20%]
+tests/test_events.py::test_timestamps_must_not_go_backwards PASSED       [ 21%]
 tests/test_events.py::test_invalid_thresholds_are_rejected PASSED        [ 21%]
 tests/test_events.py::test_config_matches_claude_md_thresholds PASSED    [ 21%]
-tests/test_events.py::test_returning_during_threshold_window_never_fires_late_event PASSED [ 21%]
+tests/test_events.py::test_returning_during_threshold_window_never_fires_late_event PASSED [ 22%]
 tests/test_events.py::test_look_away_debouncer_thresholds_from_config PASSED [ 22%]
 tests/test_eyes.py::test_ear_is_opening_over_width PASSED                [ 22%]
-tests/test_eyes.py::test_ear_does_not_depend_on_distance_or_position PASSED [ 22%]
+tests/test_eyes.py::test_ear_does_not_depend_on_distance_or_position PASSED [ 23%]
 tests/test_eyes.py::test_ear_of_degenerate_eye_is_none PASSED            [ 23%]
 tests/test_eyes.py::test_baseline_is_median_and_ignores_blinks PASSED    [ 23%]
-tests/test_eyes.py::test_baseline_does_not_count_time_without_face_or_off_screen PASSED [ 23%]
+tests/test_eyes.py::test_baseline_does_not_count_time_without_face_or_off_screen PASSED [ 24%]
 tests/test_eyes.py::test_baseline_reset_starts_over PASSED               [ 24%]
-tests/test_eyes.py::test_detector_crops_face_into_model_input_and_maps_points_back PASSED [ 24%]
+tests/test_eyes.py::test_detector_crops_face_into_model_input_and_maps_points_back PASSED [ 25%]
 tests/test_eyes.py::test_detector_reuses_its_buffers PASSED              [ 25%]
 tests/test_eyes.py::test_detector_skips_without_face_box_and_when_model_sees_no_face PASSED [ 25%]
-tests/test_eyes.py::test_detector_baseline_ready_once_then_reset PASSED  [ 25%]
+tests/test_eyes.py::test_detector_baseline_ready_once_then_reset PASSED  [ 26%]
 tests/test_eyes.py::test_off_screen_frames_do_not_feed_the_baseline PASSED [ 26%]
 tests/test_eyes.py::test_real_model_runs_if_downloaded PASSED            [ 26%]
-tests/test_eyes.py::test_missing_model_file_gives_a_clear_error PASSED   [ 26%]
+tests/test_eyes.py::test_missing_model_file_gives_a_clear_error PASSED   [ 27%]
 tests/test_eyes.py::test_lid_gap_is_middle_opening_over_width PASSED     [ 27%]
-tests/test_eyes.py::test_lower_lid_is_signed_distance_below_the_corner_line PASSED [ 27%]
 tests/test_eyes.py::test_crop_matrix_levels_the_eye_line_and_centres_the_face PASSED [ 27%]
 tests/test_eyes.py::test_detector_returns_lid_gap_and_maps_points_back_when_tilted PASSED [ 28%]
 tests/test_filters.py::test_still_noise_is_reduced PASSED                [ 28%]
@@ -661,7 +661,7 @@ tests/test_signals.py::test_both_method_logs_each_methods_angles PASSED  [ 90%]
 tests/test_signals.py::test_eye_path_logs_ear_per_eye_and_baseline_once PASSED [ 90%]
 tests/test_signals.py::test_health_has_fps_eye_when_the_eye_path_runs PASSED [ 90%]
 tests/test_signals.py::test_blink_logs_its_duration_once PASSED          [ 91%]
-tests/test_signals.py::test_eye_path_logs_lid_gap_and_lower_lid_when_present PASSED [ 91%]
+tests/test_signals.py::test_eye_path_logs_lid_gap_when_present PASSED    [ 91%]
 tests/test_signals.py::test_drowsy_logs_perclos_once_a_second_and_each_long_closure PASSED [ 91%]
 tests/test_store.py::test_creates_schema_with_wal_and_version PASSED     [ 92%]
 tests/test_store.py::test_start_and_stop_session PASSED                  [ 92%]
@@ -692,6 +692,7 @@ tests/test_tune.py::test_cli_rate_without_ear PASSED                     [100%]
 ### Earlier runs
 | Date | Commit | Result |
 |---|---|---|
+| 2026-12-02 | `4982a40` | 292 passed in 6.28 s (drowsy 3b-1, with lower_lid) |
 | 2026-12-01 | `b926a9e` | 253 passed in 5.53 s (blink 2b) |
 | 2026-12-01 | `a5e89d9` | 235 passed in 4.57 s (blink 2a) |
 | 2026-12-01 | `1948bfa` | 221 passed in 4.35 s (eyes with Face Mesh) |
