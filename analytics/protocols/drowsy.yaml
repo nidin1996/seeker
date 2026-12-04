@@ -1,5 +1,5 @@
 # Drowsy protocol: ground truth for drowsy.py (closures, PERCLOS) and for telling a
-# closure from a glance down at the keyboard (lower_lid).
+# closure from a glance down at the keyboard.
 #   1. warm-up: blink.py learns k and my typical blink depth (needs ~20 troughs)
 #   2. cues in random order: eyes closed 2, 3 and 4 s (three each) and three 3 s looks
 #      down at the keyboard with eyes open (negative controls: no drowsy event expected).
