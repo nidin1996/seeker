@@ -88,7 +88,7 @@ def _headpose(r: dict) -> list[tuple[str, float | None]]:
     return rows
 
 
-EYE_MEASURES = ("lid_gap_right", "lid_gap_left", "lower_lid_right", "lower_lid_left")
+EYE_MEASURES = ("lid_gap_right", "lid_gap_left")
 
 
 def _eyes(r: dict) -> list[tuple[str, float | None]]:
@@ -97,7 +97,7 @@ def _eyes(r: dict) -> list[tuple[str, float | None]]:
     if not r.get("ok"):
         return []
     rows = [("ear_right", float(r["ear_right"])), ("ear_left", float(r["ear_left"]))]
-    # lid_gap (kept for comparison) and lower_lid (closure vs looking down); None = not measurable.
+    # lid_gap, kept for comparison with EAR; None = not measurable.
     rows += [(n, float(r[n])) for n in EYE_MEASURES if r.get(n) is not None]
     if r.get("baseline_new"):
         rows.append(("ear_baseline", float(r["baseline"])))
