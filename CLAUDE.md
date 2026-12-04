@@ -10,14 +10,14 @@ I think I have ADHD. Seeker helps me see my own attention patterns (time at the 
 | A. Foundations | 0–7 | in-memory capture pipeline, debug stream, YuNet presence, debounced events, SQLite store, manual sessions, `main.py` wiring | **done** |
 | B. Detectors | 8–16 | head pose, blink rate, drowsiness, each scored against ground truth | next |
 | C. Pipeline study | 17–21 | find the best width / height / fps for any webcam + machine; auto-profile | |
-| D. Daily use | 22–25 | focus/hyperfocus, patterns, dashboard, nudges, run on boot | |
+| D. Daily use | 22–25 | focus/hyperfocus, patterns of blink rate and head movement, dashboard and reports, run on boot | |
 
 Steps are in `PHASE2_PROMPTS.md`.
 
 ## Design principles
-- **Non-judgmental:** neutral wording in reports and nudges ("blink rate 8/min, your usual is 15/min"), never good/bad scores.
+- **Non-judgmental:** neutral wording in reports ("blink rate 8/min, your usual is 15/min"), never good/bad scores.
 - **Low friction:** works without me starting, labelling or calibrating by hand every day.
-- **Gentle nudges:** few, short, easy to snooze.
+- **Data, not nudges:** Seeker shows data on my blink rate and head movement; it doesn't tell me what to do (see No nudges).
 - **Hyperfocus counts too:** long stretches without breaks are a pattern to surface, not a success.
 - **Patterns over moments:** trends across days and times of day, compared with my own baseline.
 - **Health data:** everything stays on the device. No cloud, no third-party analytics, nothing leaves my home network.
@@ -73,9 +73,9 @@ Baseline: about 5.8 GB available at idle, 2 GB swap unused; base imports about 9
 |---|---|---|---|---|
 | `presence.py` | YuNet (`cv2.FaceDetectorYN`): box, confidence, 5 points | confidence, face height px | `present`, `absent` | done |
 | `headpose.py` | **baseline (done; look_away F1 1.0, yaw jitter 1.73° after One-Euro tuning, 20 µs/frame):** geometry of YuNet's 5 points → yaw, roll, rough pitch (exact per axis; yaw off by up to ~8° when also nodding). **full (built):** Facemark LBF 68 points on the 640x480 gray frame every `landmarks_every_n` face frames + `cv2.solvePnP` (6-point generic 3D face) → yaw, pitch, roll; exact for combined turns on synthetic faces; +74 MB RSS, +6.7% CPU. `method: baseline | full | both`. Smoothed with a One-Euro filter. **Chosen: baseline** (session 6: look_away F1 1.00 vs 0.67, yaw jitter 1.74° vs 8.89°; full's yaw is unstable and flips sign, see analytics/README.md). | yaw, pitch, roll, method | `look_away` | |
-| `eyes.py` | **built:** Face Mesh (`face_landmark.tflite`, 468 points, run by `cv2.dnn`) on a 192x192 crop 1.5× the face path's latest YuNet box, on every eye-path frame (`EyePath` thread at `eye_fps` 15). EAR per eye from mesh points 33/160/158/133/153/144 and 362/385/387/263/373/380. Facemark LBF was tried first and rejected: it can't see closed eyes (AUC 0.55 vs 0.95 for Face Mesh, see analytics/README.md). Open-eye baseline = median EAR over the first 120 s of on-screen face time, after start and after each session start. Cost: 27 ms per eye frame, +52% of one core, tracker RSS ~130 MB. **Measure chosen (step 2c): EAR.** The crop is level (rotated by YuNet's eye line), which raised blink AUC 0.65 → 0.75; `lid_gap` (middle lid points / eye width) scored the same and stays logged; `eye_dark` (pixels) had no signal and was removed. | `ear_*`, `lid_gap_*`, `lower_lid_*`, `ear_baseline` | – | |
+| `eyes.py` | **built:** Face Mesh (`face_landmark.tflite`, 468 points, run by `cv2.dnn`) on a 192x192 crop 1.5× the face path's latest YuNet box, on every eye-path frame (`EyePath` thread at `eye_fps` 15). EAR per eye from mesh points 33/160/158/133/153/144 and 362/385/387/263/373/380. Facemark LBF was tried first and rejected: it can't see closed eyes (AUC 0.55 vs 0.95 for Face Mesh, see analytics/README.md). Open-eye baseline = median EAR over the first 120 s of on-screen face time, after start and after each session start. Cost: 27 ms per eye frame, +52% of one core, tracker RSS ~130 MB. **Measure chosen (step 2c): EAR.** The crop is level (rotated by YuNet's eye line), which raised blink AUC 0.65 → 0.75; `lid_gap` (middle lid points / eye width) scored the same and stays logged; `eye_dark` (pixels) had no signal and was removed. | `ear_*`, `lid_gap_*`, `ear_baseline` | – | |
 | `blink.py` | **built (2c), fps not tuned:** One-Euro-smoothed EAR; reference = rolling 3 s median of the open level outside dips (session baseline only as fallback); a blink = a dip below `reference × k` that recovers above `reference × (k + 0.05)` within 100–500 ms. **k is learned** from my own blinks: depths of EAR troughs over the last 3 min split into open-eye wobble and blinks by Otsu's method (k kept in 0.6–0.92; fixed k 0.8 until ≥ 20 troughs and a clear split). Blink rate is checked on ordinary sessions (`python -m analytics.tune rate`), not on a cued protocol (cueing makes blinking unnatural). eye_fps is tuned in Part C. | `blink_ms` | `blink` | |
-| `drowsy.py` | **built (3a), not tuned:** PERCLOS (% of face time eyes ≥ 80% closed over 60 s; "closed" = EAR < open × (1 − 0.8 × my learned blink depth), since Face Mesh never draws a fully shut eye) + long closures (> 500 ms logged; > 1 s fires `drowsy` while still closed). `lower_lid_*` (eyes.py) is logged to tell a closure from a glance at the keyboard (3b). PERCLOS threshold 0.15 (Wierwille 1994), re-arm 0.03 below, 10 s cooldown; head-off-screen frames skipped. Replay of a 36-min work session gave 17 closure events (deep 2–3 s dips, possibly looking down at the keyboard): tuned on the drowsy protocol (3b). | PERCLOS, closure ms | `drowsy` | |
+| `drowsy.py` | **data only (decided 2026-12-04), not tuned:** PERCLOS (% of face time eyes ≥ 80% closed over 60 s; "closed" = EAR < open × (1 − 0.8 × my learned blink depth), since Face Mesh never draws a fully shut eye) + long closures (> 500 ms logged). **No `drowsy` event** (`events: false`): in two drowsy protocol runs (sessions 12, 14) Face Mesh EAR couldn't tell a closure from a glance down at the keyboard; the best rule that caught 13 of 15 closures also fired on 3 of 6 glances. `lower_lid` was tried for that and removed (no difference). The logged PERCLOS can be tuned later; low priority. Head-off-screen frames skipped. | PERCLOS, closure ms | – (`drowsy` off) | |
 
 Each detector exposes `process(frame, ts, ctx) -> dict` (`ctx` = results from detectors that ran earlier this frame), holds its own model and keeps no global state. Blink rate (blinks/min) is derived from `blink` events, not stored separately.
 
@@ -135,19 +135,12 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 - time to refocus after `focus_end`
 - `look_away` count per hour and median length
 - blink rate per hour, and its change over a session (a falling rate often means screen strain or tiredness)
-- `drowsy` episodes and PERCLOS trend
+- PERCLOS trend (data only)
 - breaks (absences ≥ 3 min, derived from `absent` events), and the longest stretch without one
 - `hyperfocus` episodes
 
-## Nudges (Part D)
-- Types (each can be switched off in config):
-  - **eye rest:** blink rate stays below 50% of my session baseline for 10 min → "Blink rate is low; look 20 s at something far away."
-  - **break:** `hyperfocus` started
-  - **drowsy:** repeated `drowsy` events within 10 min
-  - **water:** time-based (45 min since the last logged drink); a one-tap "I drank" button on the dashboard logs it
-- **At most 3 per hour**, at least 15 min apart; neutral one-liners; 30-min snooze; quiet hours.
-- **Outputs:** the dashboard at `http://<host>.local:8000/` with browser notifications; optional speaker/GPIO, off by default.
-- Log every nudge and snooze, so we can see which nudges help.
+## No nudges (decided 2026-12-04)
+Seeker gives me **data on my blink rate and head movement**; it doesn't nudge. Nudge thresholds end up tuned on averages ("look away every 20 min", "a normal blink rate is 15/min"), and averages are exactly what doesn't fit me. Don't add nudges, reminders or water/break prompts. The dashboard (Part D) is at `http://<host>.local:8000/`.
 
 ## Architecture
 ```
@@ -168,8 +161,8 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
     events.py              # debounce signals into events (done)
     fusion.py              # focus, hyperfocus (Part D)
     store.py, sessions.py  # SQLite + manual sessions (done)
-    patterns.py, nudges.py # Part D
-    api.py                 # /stream, /sessions, /analytics, later /, /patterns, /nudges, /snooze, /drink
+    patterns.py            # Part D
+    api.py                 # /stream, /sessions, /analytics, later /, /patterns
     web/                   # dashboard (Part D)
     main.py
   analytics/
@@ -177,7 +170,7 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
     camera_warmup.py, image_quality.py
     studies/pipeline/      # README.md (lab report), sweep.py, candidates.yaml, results.csv
     reports/               # generated (gitignored except history.csv)
-  config.yaml              # detector thresholds, session + nudge settings (camera settings live in profiles/)
+  config.yaml              # detector thresholds and session settings (camera settings live in profiles/)
   tests/  (+ README.md)    # pytest with synthetic arrays / fake timestamps, no stored images
   pytest.ini, requirements.txt, requirements.lock
 ```
@@ -200,18 +193,16 @@ Per session, per day and per hour of day, compared with my own 7-day median, nev
 | camera | `present` / `absent` | – | face in frame ≥ 3 s / gone ≥ 10 s (done) |
 | camera | `look_away` | duration s | smoothed head pose outside the calibrated screen range ≥ 5 s; written when confirmed (ts = when I turned away), duration filled in once I'm back ≥ 1 s or the face is gone; off until calibrated |
 | camera | `blink` | duration ms | one blink |
-| camera | `drowsy` | PERCLOS | PERCLOS above threshold over 60 s, or a closure > 1 s |
+| camera | `drowsy` | PERCLOS | **off** (`events: false`): PERCLOS above threshold over 60 s, or a closure > 1 s |
 | session | `session_start` / `session_end` | – / duration s | `tracker.sessions start` / `stop` (done) |
-| fusion | `focus_start` / `focus_end` | duration s | present AND looking at screen AND not drowsy, ≥ 60 s |
+| fusion | `focus_start` / `focus_end` | duration s | present AND looking at screen, ≥ 60 s |
 | fusion | `hyperfocus` | duration s | present > 90 min (config) with no absence ≥ 3 min |
-| user | `drink` | – | tapped "I drank" on the dashboard |
-| nudge | `nudge` / `nudge_snoozed` | type | nudge shown / snoozed |
 
 Don't rename or remove events without updating this table.
 
 ## Definition of done (Phase 2)
-- **Detectors:** look-away F1 ≥ 0.85, blink recall ≥ 0.9 and precision ≥ 0.9, blink-rate error ≤ 2/min, drowsy precision ≥ 0.9, head-pose jitter ≤ 2° while still.
+- **Detectors:** look-away F1 ≥ 0.85, blink recall ≥ 0.9 and precision ≥ 0.9, blink-rate error ≤ 2/min, head-pose jitter ≤ 2° while still.
 - **Pipeline study:** README has results across lighting, distance and glasses. The Pi profile is saved. Auto-calibration produces a working profile on a second camera or machine (e.g. the Mac's built-in camera).
 - **System:** all detectors on → RSS flat and within the cap, no swap, temperature ≤ 75 °C.
-- **Daily use:** sessions, patterns, nudges (rate limit respected) and dashboard work for a week without me touching the terminal.
+- **Daily use:** sessions, patterns and dashboard work for a week without me touching the terminal.
 - No image is ever written to disk.
