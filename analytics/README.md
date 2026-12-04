@@ -495,3 +495,41 @@ Looking at the keyboard is normal behaviour that varies from day to day, so the 
 - **Measure:** `lower_lid` = distance of the lower-lid middle (mesh 145 / 374) below the line between the eye corners, divided by eye width. It is logged per eye. In the first 30 s live, with eyes open, it was about 0.12–0.14.
 - **Test:** `python -m analytics.protocol drowsy` (~5 min) cues 9 closures (1, 2, 3 s) and 3 looks at the keyboard (3 s, eyes open) in random order, then 30 s of heavy blinks and 60 s of normal blinks. Every action is an exact interval label.
 
+
+### 3b results: two protocol runs (2026-12-02 and 2026-12-04)
+Run 9 (session 12) cued closures of 1, 2 and 3 s. The 1 s cues gave 600 ms or nothing: the reaction to the beeps and the EAR smoothing cut about 0.5–0.8 s. So run 11 (session 14) cued closures of 2, 3 and 4 s instead. Both runs cued three 3 s looks at the keyboard.
+
+Live detector, `drowsy_closure_ms` 1 s:
+
+| | session 12 | session 14 |
+|---|---|---|
+| `drowsy` on closures ≥ 2 s | 3 / 6 | 2 / 9 |
+| `drowsy` on looks down (false alarms) | 0 / 3 | 1 / 3 |
+| EAR with eyes shut, median of each cue | 0.74–0.99 × open | 0.69–0.90 × open |
+| EAR looking down, lowest point | 0.69–0.78 × open | 0.72–0.99 × open |
+| `lower_lid` shut / looking down | 0.10–0.12 / 0.11 | 0.10–0.12 / 0.11–0.12 |
+| PERCLOS during 30 s of heavy blinks | 0.075 | 0.079 |
+| PERCLOS warm-up false alarm (≥ 0.15) | yes, at 88 s | no |
+
+Offline replay over both runs: 15 closures of 2–4 s and 6 looks down. The rule:
+- open level = 80th percentile of EAR over the last 60 s, so it doesn't sink with drooping lids;
+- closed = EAR below 0.75 / 0.80 / 0.85 × that level;
+- short gaps (0.2–0.4 s) are bridged;
+- a closure must last at least 1–1.5 s.
+
+| closed line | closures caught | looks down fired | other false alarms |
+|---|---|---|---|
+| 0.75 × | 5–7 / 15 | 1 / 6 | 11–45 per hour |
+| 0.85 × | 12–13 / 15 | 3 / 6 | 60–120 per hour |
+
+**What we learned:**
+- When I shut my eyes, Face Mesh closes its drawn eye only about 23 %. Looking down narrows it about as much, and so does ordinary EAR wobble.
+- Every shape measure (EAR, lid_gap, lower_lid) sees these as the same thing.
+- No threshold reaches drowsy precision ≥ 0.9. `lower_lid` showed no difference.
+- Heavy blinks were missed because blink.py's 3 s open level sinks with the lids.
+
+**Decision (2026-12-04): data only.**
+- `drowsy.py` keeps logging PERCLOS and `closure_ms`, but fires no `drowsy` event (`events: false` in config.yaml).
+- `lower_lid` was removed.
+- Seeker's goal is data on blink rate and head movement, with no nudges. Drowsiness is low priority: the logged PERCLOS can be tuned later.
+- If it ever matters, the next idea is a small open/closed eye classifier that looks at pixels (iris vs lid), not at the mesh's eye shape.
