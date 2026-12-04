@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from tracker.detectors.eyes import (LEFT_EYE, LEFT_LID, RIGHT_EYE, RIGHT_LID, EyesDetector, OpenEyeBaseline,
-                                   crop_matrix, eye_aspect_ratio, lid_gap, lower_lid)
+                                   crop_matrix, eye_aspect_ratio, lid_gap)
 
 FRAME = np.zeros((480, 640, 3), np.uint8)
 
@@ -162,15 +162,6 @@ def test_lid_gap_is_middle_opening_over_width():
     assert lid_gap({159: (0, 0), 145: (0, 1), 33: (3, 3), 133: (3, 3)}, RIGHT_LID) is None
 
 
-def test_lower_lid_is_signed_distance_below_the_corner_line():
-    corners = {33: (0, 10), 133: (30, 10)}
-    assert lower_lid({**corners, 159: (15, 5), 145: (15, 13)}, RIGHT_LID) == pytest.approx(3 / 30)
-    assert lower_lid({**corners, 159: (15, 5), 145: (15, 8)}, RIGHT_LID) == pytest.approx(-2 / 30)   # above
-    tilted = {33: (0, 0), 133: (30, 30), 159: (0, 0), 145: (30, 0)}                 # perpendicular distance
-    assert lower_lid(tilted, RIGHT_LID) == pytest.approx(-(30 / 2 ** 0.5) / (30 * 2 ** 0.5))
-    assert lower_lid({33: (1, 1), 133: (1, 1), 159: (0, 0), 145: (0, 0)}, RIGHT_LID) is None
-
-
 def test_crop_matrix_levels_the_eye_line_and_centres_the_face():
     box = (200, 120, 160, 128)
     tilted = ((250, 150), (310, 180))                   # eye line tilted ~26.6 degrees
@@ -190,7 +181,7 @@ def test_detector_returns_lid_gap_and_maps_points_back_when_tilted():
     out = det.process(frame, 0.0, {"face_box": BOX, "eye_line": tilted})
     assert out["lid_gap_right"] == pytest.approx(0.3) and out["lid_gap_left"] == pytest.approx(0.3)
     assert "eye_dark_right" not in out                             # removed (session 9: no signal)
-    assert out["lower_lid_right"] == pytest.approx(4.5 / 30)           # FakeMesh: lower lid 4.5 px below
+    assert "lower_lid_right" not in out                            # removed (sessions 12, 14: no signal)
     M = crop_matrix(BOX, tilted)
     back = np.array(out["points"][0])
     assert M[:, :2] @ back + M[:, 2] == pytest.approx([51, 80], abs=1e-3)   # round trip
