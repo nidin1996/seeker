@@ -28,7 +28,7 @@ So k is learned from my own eyes instead of fixed:
       two groups' means are >= `min_separation` apart; otherwise the configured k is the
       fallback (start, short sessions, or no clear blinks).
     - `blink_depth` = median depth of the troughs above the cut (my typical blink), or None.
-      drowsy.py uses it to say what "80% closed" means for my eyes.
+      perclos.py uses it to say what "80% closed" means for my eyes.
 
 At 15 fps durations come in steps of ~67 ms, so a very fast blink may last one frame
 (67 ms) and be dropped by min_ms; the blink protocol measures how often that happens.
