@@ -31,7 +31,6 @@ pytest -q
 ```
 
 ## More
-- [CLAUDE.md](CLAUDE.md): design, rules and roadmap
 - [analytics/README.md](analytics/README.md): measurements and decisions (lab notes)
 - [tests/README.md](tests/README.md): what each test checks
 - [models/README.md](models/README.md): model files, sources and memory cost
