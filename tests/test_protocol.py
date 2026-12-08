@@ -253,7 +253,7 @@ def test_blink_yaml_loads():
     assert 31 * 2 <= beep_steps[0].duration_s <= 31 * 5            # random 2-5 s gaps
 
 
-# --- cue steps (drowsy protocol) -------------------------------------------------------------
+# --- cue steps (perclos protocol) -------------------------------------------------------------
 CUE_YAML = """
 name: cues
 seed: 3
@@ -320,9 +320,9 @@ def test_bad_cue_steps_give_clear_errors(tmp_path, step, message):
         load_protocol(str(f))
 
 
-def test_drowsy_yaml_loads():
-    p = load_protocol("drowsy")
-    assert p.name == "drowsy" and p.grace_s == 0.5
+def test_perclos_yaml_loads():
+    p = load_protocol("perclos")
+    assert p.name == "perclos" and p.grace_s == 0.5
     assert [s.label for s in p.steps] == ["present", "present", "heavy_blinks", "normal_blinks"]
     cues = p.steps[1].cues
     closed = sorted(round(c.end - c.start) for c in cues if c.label == "eyes_closed")

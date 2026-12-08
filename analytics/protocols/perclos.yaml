@@ -1,14 +1,14 @@
-# Drowsy protocol: ground truth for drowsy.py (closures, PERCLOS) and for telling a
+# PERCLOS protocol: ground truth for perclos.py (closures, PERCLOS) and for telling a
 # closure from a glance down at the keyboard.
 #   1. warm-up: blink.py learns k and my typical blink depth (needs ~20 troughs)
 #   2. cues in random order: eyes closed 2, 3 and 4 s (three each) and three 3 s looks
-#      down at the keyboard with eyes open (negative controls: no drowsy event expected).
+#      down at the keyboard with eyes open (negative controls: no closure expected).
 #      The next action is shown 2 s ahead; one beep = start, two beeps = stop.
-#   3. slow heavy blinks (PERCLOS should rise), 4. normal blinking (no event expected)
-# No 1 s closures: reaction to the beeps and EAR smoothing cut ~0.5-0.8 s, and 1 s sits right on
-# drowsy_closure_ms, so it is neither a clear positive nor a clear negative (run 9, session 12).
+#   3. slow heavy blinks (PERCLOS should rise), 4. normal blinking (low PERCLOS expected)
+# No 1 s closures: reaction to the beeps and EAR smoothing cut ~0.5-0.8 s, and 1 s sat right on
+# the old 1 s drowsy line, so it was neither a clear positive nor a clear negative (run 9, session 12).
 # Labels are the true state from beep to beep; grace_s covers the reaction to a beep.
-name: drowsy
+name: perclos
 description: Normal work, then close your eyes or look at the keyboard when cued, then heavy and normal blinking.
 prepare_s: 10
 grace_s: 0.5
