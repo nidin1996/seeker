@@ -305,15 +305,15 @@ def test_blink_runs_on_the_eye_path_after_eyes_and_needs_eyes():
         load_detectors({"blink": {"enabled": True}}, (W, H))
 
 
-def test_drowsy_runs_last_on_the_eye_path_and_needs_blink():
+def test_perclos_runs_last_on_the_eye_path_and_needs_blink():
     from tracker.pipeline import split_detectors
-    loaded = load_detectors({"drowsy": {"enabled": True}, "blink": {"enabled": True},
+    loaded = load_detectors({"perclos": {"enabled": True}, "blink": {"enabled": True},
                              "eyes": {"enabled": True, "net": FakeNet()}, "presence": {"enabled": True}},
                             (320, 240))
     face, eye = split_detectors(loaded)
-    assert [d.name for d in eye] == ["eyes", "blink", "drowsy"]
+    assert [d.name for d in eye] == ["eyes", "blink", "perclos"]
     with pytest.raises(ValueError, match="blink"):
-        load_detectors({"drowsy": {"enabled": True}, "eyes": {"enabled": True, "net": FakeNet()},
+        load_detectors({"perclos": {"enabled": True}, "eyes": {"enabled": True, "net": FakeNet()},
                         "presence": {"enabled": True}}, (320, 240))
 
 
