@@ -536,3 +536,10 @@ Offline replay over both runs: 15 closures of 2–4 s and 6 looks down. The rule
 
 ### Renamed to perclos (2026-12-08)
 The detector is now `tracker/detectors/perclos.py` (config `detectors.perclos`), and the protocol is `analytics/protocols/perclos.yaml`. The dormant event logic is gone: threshold, re-arm, cooldown and the closure > 1 s rule. What it logs is unchanged (`perclos` once a second, `closure_ms` per closure > 500 ms), but under detector `perclos`. Older rows (sessions up to 14) are under `drowsy`, and protocol runs 9 and 11 are named `drowsy`.
+
+## Minute summaries: long-term data (2026-12-08)
+Raw `signals` are deleted after 14 days, and Seeker is meant to collect head-movement and blink data over weeks. So `analytics/summaries.py` keeps one row per minute with a face in `minute_summaries`, **never deleted**. Each row holds head pose (yaw/pitch/roll median, 10th and 90th percentile), head speed, look_away count and seconds, blink count and median duration, PERCLOS mean/max and closures.
+- **Built from the database, not the live frames:** the live tracker and the backfill share one code path, and the live tracker recomputes the last 15 minutes once a minute, so look_aways still open get their final length.
+- **Head speed:** deg/s between consecutive seconds, on per-second mean yaw and pitch. Taken frame to frame, it read ~9°/s while sitting still, because head-pose jitter is ~1.7° per frame. On per-second means: ~2.2°/s in the protocol sessions, ~4.2°/s in the 36-min work session (10).
+- **A look_away left open** (the tracker was stopped while I looked away, event 41 on 2026-12-01) first filled every later minute with 60 s. Now it ends where the face frames stop (a gap > 10 s) or at the next present/absent/look_away event.
+- **Backfill on 2026-12-08:** 201 minutes from 1–8 December (134 outside sessions). Session 10 gives 9.2 blinks/min of eye time (9.0 in the earlier analysis), and 7 look_aways for 49.5 s.
