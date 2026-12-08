@@ -16,7 +16,9 @@ Memory and disk rules (CLAUDE.md):
   thread, so the pipeline thread never waits for the disk.
 - The buffer is capped (default 20,000 rows, ~2 MB); if the database is stuck, the oldest
   rows are dropped and counted instead of letting memory grow.
-- Rows older than 14 days are deleted at start-up and then once an hour.
+- Rows older than 14 days are deleted at start-up and then once an hour. Before that,
+  analytics/summaries.py keeps one row per minute (head pose, look_away, blinks, PERCLOS)
+  forever; it runs in this writer thread, once a minute after a flush.
 
 Run:
   python -m analytics.signals --benchmark --duration 600
@@ -136,7 +138,7 @@ class SignalLogger:
     def __init__(self, db_path: str | Path, session_id=lambda: None, camera_stats=None,
                  flush_every: float = 5.0, health_every: float = 10.0,
                  retention_days: float = 14.0, max_buffer: int = 20_000,
-                 wall=time.time, mono=time.monotonic):
+                 wall=time.time, mono=time.monotonic, summarizer=None):
         p = Path(db_path)
         self.path = p if p.is_absolute() else PROJECT_ROOT / p
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +147,7 @@ class SignalLogger:
         self.flush_every, self.health_every = flush_every, health_every
         self.retention_s = retention_days * 86400
         self.wall, self.mono = wall, mono
+        self.summarizer = summarizer            # analytics.summaries.Summarizer or None
 
         self._buf: deque = deque(maxlen=max_buffer)  # full deque drops the oldest row
         self._lock = threading.Lock()
@@ -257,6 +260,11 @@ class SignalLogger:
             self._thread.join(timeout=5)
             self._thread = None
         self.flush()  # don't lose the last < 5 s
+        if self.summarizer is not None:
+            try:
+                self.summarizer.update(force=True)
+            except Exception as e:
+                print(f"summaries: {e!r}", file=sys.stderr)
 
     def _run(self) -> None:
         next_flush = next_health = self.mono()
@@ -269,6 +277,8 @@ class SignalLogger:
                 if now >= next_flush:
                     self.flush()
                     next_flush += self.flush_every
+                    if self.summarizer is not None:
+                        self.summarizer.update()    # once a minute, right after a flush
                 if now >= next_health:
                     self.write_health()
                     next_health += self.health_every
@@ -284,10 +294,14 @@ def from_config(cfg: dict, db_path, session_id, camera_stats) -> SignalLogger | 
     c = cfg.get("analytics", {}).get("signals", {})
     if not c.get("enabled", False):
         return None
+    summarizer = None
+    if cfg.get("analytics", {}).get("summaries", {}).get("enabled", False):
+        from analytics.summaries import Summarizer     # minute rows, kept forever
+        summarizer = Summarizer(db_path)
     return SignalLogger(db_path, session_id=session_id, camera_stats=camera_stats,
                         flush_every=c.get("flush_every_s", 5), health_every=c.get("health_every_s", 10),
                         retention_days=c.get("retention_days", 14),
-                        max_buffer=c.get("max_buffer_rows", 20_000))
+                        max_buffer=c.get("max_buffer_rows", 20_000), summarizer=summarizer)
 
 
 # --- benchmark ----------------------------------------------------------------------
