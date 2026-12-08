@@ -47,3 +47,6 @@ models/*.yaml
 
 # Local data: SQLite store with sessions and events (private to the Pi)
 data/
+
+# Project instructions for Claude: local only, not in the repository
+CLAUDE.md
