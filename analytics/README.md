@@ -533,3 +533,6 @@ Offline replay over both runs: 15 closures of 2–4 s and 6 looks down. The rule
 - `lower_lid` was removed.
 - Seeker's goal is data on blink rate and head movement, with no nudges. Drowsiness is low priority: the logged PERCLOS can be tuned later.
 - If it ever matters, the next idea is a small open/closed eye classifier that looks at pixels (iris vs lid), not at the mesh's eye shape.
+
+### Renamed to perclos (2026-12-08)
+The detector is now `tracker/detectors/perclos.py` (config `detectors.perclos`), and the protocol is `analytics/protocols/perclos.yaml`. The dormant event logic is gone: threshold, re-arm, cooldown and the closure > 1 s rule. What it logs is unchanged (`perclos` once a second, `closure_ms` per closure > 500 ms), but under detector `perclos`. Older rows (sessions up to 14) are under `drowsy`, and protocol runs 9 and 11 are named `drowsy`.
