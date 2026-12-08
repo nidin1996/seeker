@@ -35,12 +35,12 @@ more measures were compared on session 9 (analytics/README.md):
   reliably on the iris.
 blink.py uses EAR, the published standard.
 - lower_lid (lower-lid middle below the corner line, to tell a closure from looking down)
-  was removed: in the drowsy protocol (sessions 12, 14) it read 0.10-0.12 in both cases.
+  was removed: in the perclos protocol (sessions 12, 14) it read 0.10-0.12 in both cases.
 The crop is rotated so the eye line (YuNet's two eye points) is level, as Google's own
 pipeline does: the model was trained on level faces.
 
 Open-eye baseline: everyone's open EAR differs (eye shape, camera angle), so blink and
-drowsy thresholds are relative to `baseline`, the median EAR over the first `baseline_s`
+PERCLOS thresholds are relative to `baseline`, the median EAR over the first `baseline_s`
 seconds of face time after start / each session start. The median ignores the ~3-5% of
 time spent blinking. Samples taken while the head is off screen (looking at the lap
 narrows the eyes) are skipped.
