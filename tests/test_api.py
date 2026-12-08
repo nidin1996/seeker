@@ -287,13 +287,13 @@ def test_overlay_shows_lid_gap_and_the_blink_k():
 def test_overlay_shows_perclos_and_turns_red_on_a_long_closure():
     pres = {"present": True, "confidence": 0.9, "box": None}
     img = np.zeros((240, 320, 3), np.uint8)
-    draw_overlay(img, {"presence": pres, "drowsy": {"ok": True, "count": 0, "perclos": 0.04, "closed_ms": 0.0}})
+    draw_overlay(img, {"presence": pres, "perclos": {"ok": True, "perclos": 0.04, "closed_ms": 0.0}})
     assert img[18:34, 220:].max() > 0                    # "PERCLOS 4%" under the blink counter
     assert img[18:34, 220:, 0].max() > img[18:34, 220:, 2].max()   # cyan (BGR: blue > red)
     red = np.zeros_like(img)
-    draw_overlay(red, {"presence": pres, "drowsy": {"ok": True, "count": 1, "perclos": None, "closed_ms": 1200.0}})
+    draw_overlay(red, {"presence": pres, "perclos": {"ok": True, "perclos": None, "closed_ms": 1200.0}})
     patch = red[18:34, 150:]
     assert patch[:, :, 2].max() > patch[:, :, 0].max()             # red text (BGR), "closed 1.2s"
     plain = np.zeros_like(img)
     draw_overlay(plain, {"presence": pres})
-    assert plain[18:34, 150:].max() == 0                 # drowsy off: nothing
+    assert plain[18:34, 150:].max() == 0                 # perclos off: nothing

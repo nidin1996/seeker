@@ -121,8 +121,8 @@ def draw_overlay(img: np.ndarray, results: dict) -> None:
         closed = b.get("in_dip")                 # eyes in a dip right now: highlighted
         cv2.putText(img, f"blinks {b['count']}" + ("  *" if closed else ""), (img.shape[1] - 90, 14),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, RED if closed else CYAN, 1, cv2.LINE_AA)
-    d = results.get("drowsy")
-    if d is not None and "count" in d:
+    d = results.get("perclos")
+    if d is not None and "perclos" in d:
         p = d.get("perclos")
         long_closed = d.get("closed_ms", 0) > 500       # a closure longer than a blink: red
         text = "PERCLOS " + ("-" if p is None else f"{100 * p:.0f}%")
