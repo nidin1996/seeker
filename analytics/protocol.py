@@ -19,7 +19,7 @@ Beep steps (e.g. the blink protocol): `beeps: 30, gap_s: [2, 5], beep_label: bli
 30 times at random 2-5 s gaps and writes an INSTANT label (ts_end NULL) at each beep.
 The gaps are drawn when the protocol is loaded, so the run's length is known up front.
 
-Cue steps (e.g. the drowsy protocol): `cues: [{label, say, hold_s: [1, 2, 3]}, ...]` with
+Cue steps (e.g. the perclos protocol): `cues: [{label, say, hold_s: [1, 2, 3]}, ...]` with
 `gap_s: [6, 9]` and `warn_s: 2`. Every hold of every cue becomes one action, in random order.
 `warn_s` before each action the terminal shows what comes next ("CLOSE your eyes for 2 s"),
 while the eyes are still open and on the screen; one beep = start, two beeps = stop. Each
@@ -44,7 +44,7 @@ import yaml
 
 PROTOCOLS_DIR = Path(__file__).resolve().parent / "protocols"
 # still = on screen, holding still (jitter); eyes_closed / look_down / heavy_blinks /
-# normal_blinks = the drowsy protocol's cues and segments
+# normal_blinks = the perclos protocol's cues and segments
 ALLOWED_LABELS = {"present", "absent", "look_away", "still", "blink", "drowsy",
                   "eyes_closed", "look_down", "heavy_blinks", "normal_blinks"}
 DOUBLE_BEEP_S = 0.3     # gap between the two beeps that mean "stop"
