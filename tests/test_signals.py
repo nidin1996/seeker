@@ -316,14 +316,14 @@ def test_eye_path_logs_lid_gap_when_present(tmp_path):
     assert got == {"ear_right": 0.31, "ear_left": 0.29, "lid_gap_right": 0.31}
 
 
-def test_drowsy_logs_perclos_once_a_second_and_each_long_closure(tmp_path):
+def test_perclos_logs_perclos_once_a_second_and_each_long_closure(tmp_path):
     log, clock, _ = make(tmp_path)
     for i, (tick, closure) in enumerate([(True, None), (False, None),
                                          (False, {"ts": 99.0, "duration_ms": 1400.0}), (True, None)]):
         r = eye_result(100.0 + i / 15)
-        r["results"]["drowsy"] = {"ok": True, "perclos": 0.05 + i / 100, "perclos_log": tick, "closure": closure}
+        r["results"]["perclos"] = {"ok": True, "perclos": 0.05 + i / 100, "perclos_log": tick, "closure": closure}
         log.log_result(r)
-    log.log_result({**eye_result(101.0), "results": {"drowsy": {"ok": True, "perclos": None, "perclos_log": True}}})
+    log.log_result({**eye_result(101.0), "results": {"perclos": {"ok": True, "perclos": None, "perclos_log": True}}})
     log.flush()
-    got = [(x["name"], x["value"]) for x in rows(log) if x["detector"] == "drowsy"]
+    got = [(x["name"], x["value"]) for x in rows(log) if x["detector"] == "perclos"]
     assert got == [("perclos", 0.05), ("closure_ms", 1400.0), ("perclos", 0.08)]
