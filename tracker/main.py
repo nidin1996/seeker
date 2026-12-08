@@ -157,8 +157,6 @@ class Tracker:
         where = f"session {sid}" if sid else "no session"
         if ev.event == "blink":
             detail = f"{ev.value:.0f} ms"
-        elif ev.event == "drowsy":
-            detail = "PERCLOS " + ("-" if ev.value is None else f"{100 * ev.value:.0f}%")
         else:
             detail = f"conf {ev.confidence:.2f}"
         self.log(f"{time.strftime('%H:%M:%S', time.localtime(wall_ts))}  {ev.event:<9}"
@@ -198,16 +196,12 @@ class Tracker:
 
     # --- per eye frame (eye path thread) -----------------------------------------
     def handle_eye_result(self, result: dict) -> None:
-        """Writes `blink` events (value = duration in ms, ts = when the eyes closed) and
-        `drowsy` events (value = PERCLOS; ts = closure start, or when PERCLOS crossed)."""
+        """Writes `blink` events (value = duration in ms, ts = when the eyes closed).
+        PERCLOS is data only: analytics/signals.py logs it, no event."""
         b = (result["results"].get("blink") or {}).get("blink")
         if b:
             self._write(Event(ts=b["ts"], source="camera", event="blink",
                               value=b["duration_ms"]), refresh_session=False)
-        d = (result["results"].get("drowsy") or {}).get("drowsy")
-        if d:
-            self._write(Event(ts=d["ts"], source="camera", event="drowsy", value=d["perclos"]),
-                        refresh_session=False)
 
     def stats(self) -> dict:
         with self._lock:

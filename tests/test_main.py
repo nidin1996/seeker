@@ -282,14 +282,13 @@ def test_blink_events_written_with_duration_and_cached_session(tmp_path):
     assert "blink" in logs[-1] and "200 ms" in logs[-1]
 
 
-def test_drowsy_events_written_with_perclos(tmp_path):
+def test_perclos_results_write_no_event(tmp_path):
+    """PERCLOS is data only (signals table), never an event."""
     tr, store, clock, logs = make(tmp_path)
     sid = store.start_session("reading", ts=999_999.0)["id"]
     feed(tr, clock, 0.0, 2.5, True)
     clock.mono_now = 4.0
-    tr.handle_eye_result({"ts": 4.0, "results": {"drowsy": {"ok": True, "drowsy": None}}})
-    tr.handle_eye_result({"ts": 4.0, "results": {"drowsy": {"ok": True, "drowsy": {
-        "ts": 2.9, "reason": "closure", "perclos": 0.12, "closure_ms": 1067}}}})
-    ev = [e for e in store.events(sid) if e["event"] == "drowsy"]
-    assert [(e["ts"], e["value"], e["source"]) for e in ev] == [(1_000_002.9, 0.12, "camera")]
-    assert "drowsy" in logs[-1] and "PERCLOS 12%" in logs[-1]
+    before = len(store.events(sid))
+    tr.handle_eye_result({"ts": 4.0, "results": {"perclos": {"ok": True, "perclos": 0.4,
+                                                            "closure": {"ts": 2.9, "duration_ms": 1067}}}})
+    assert len(store.events(sid)) == before
