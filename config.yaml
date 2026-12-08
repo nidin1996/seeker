@@ -110,3 +110,6 @@ analytics:
     health_every_s: 10
     retention_days: 14     # older signals/health rows are deleted (hourly)
     max_buffer_rows: 20000 # RAM cap (~2 MB); oldest rows dropped and counted if the DB is stuck
+  summaries:
+    enabled: true          # one row per minute with a face (head pose, look_away, blinks, PERCLOS),
+                           # never deleted; needs signals. See analytics/summaries.py
