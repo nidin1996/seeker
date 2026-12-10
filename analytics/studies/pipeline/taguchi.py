@@ -1,6 +1,6 @@
 """Taguchi pipeline study, runner (Part C, step 20a).
 
-One sitting = one noise condition of the outer array (N1-N4: light, distance, glasses),
+One sitting = one noise condition of the outer array (N1-N4: light x glasses),
 in which all 9 runs of the inner L9 array are done in a random order. Each run:
 
   1. start the tracker with the run's settings (`python -m tracker.main --set ...`)
@@ -198,8 +198,8 @@ class Sitting:
         order = sitting_order(self.sitting, self.orders, self.rng)
         todo = [r for r in order if r not in done_runs(self.sitting, self.results)]
         cond = self.d["noise"][self.sitting]
-        self.out(f"Sitting {self.sitting}: light {cond['light']}, {cond['distance_cm']} cm from the "
-                 f"camera, glasses {cond['glasses']}. Keep these for the whole sitting.")
+        self.out(f"Sitting {self.sitting}: light {cond['light']}, glasses {cond['glasses']}, at your "
+                 f"usual distance. Keep these for the whole sitting.")
         self.out(f"Run order: {order}. Done: {9 - len(todo)}/9.")
         rows, proc, calibrated = [], None, self.calibrate is None
         try:

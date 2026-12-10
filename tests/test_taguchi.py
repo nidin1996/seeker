@@ -35,7 +35,10 @@ def test_design_levels_match_the_plan(design):
     assert f["C"]["levels"] == [3, 6, 9]
     assert [lv["auto_exposure"] for lv in f["D"]["levels"]] == [3, 3, 1]
     assert set(design["noise"]) == {"N1", "N2", "N3", "N4"}
-    assert design["noise"]["N3"] == {"light": "dim", "distance_cm": 60, "glasses": "on"}
+    noise = design["noise"]                                             # light x glasses, all 4
+    assert noise["N3"] == {"light": "dim", "glasses": "on"}
+    assert sorted((c["light"], c["glasses"]) for c in noise.values()) == sorted(
+        itertools.product(("bright", "dim"), ("off", "on")))
     assert run_settings(design, 8)["A"] == 28 and run_settings(design, 8)["C"] == 3
 
 

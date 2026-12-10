@@ -1,6 +1,6 @@
-# Taguchi design of the pipeline study (Part C): inner array L9(3^4) x outer array L4.
+# Taguchi design of the pipeline study (Part C): inner array L9(3^4) x outer 2x2 (light, glasses).
 # Each inner run is one set of pipeline settings, applied with `tracker.main --set`.
-# Each outer condition (noise) is one sitting: light, distance and glasses stay fixed while
+# Each outer condition (noise) is one sitting: light and glasses stay fixed while
 # all 9 runs are done in a random order. 36 runs of ~4 min (protocol: pipeline).
 
 fixed:                       # the same in every run: the camera's maximum resolution
@@ -44,12 +44,14 @@ array:
   - [3, 2, 1, 3]
   - [3, 3, 2, 1]
 
-# Outer array L4(2^3): light x distance x glasses, one sitting each.
+# Outer array: light x glasses, all 4 combinations (full 2x2), one sitting each. At the
+# usual desk distance (it isn't varied: I always sit at the same place; each run records the
+# face height in pixels).
 noise:
-  N1: {light: bright, distance_cm: 60, glasses: "off"}
-  N2: {light: bright, distance_cm: 90, glasses: "on"}
-  N3: {light: dim, distance_cm: 60, glasses: "on"}
-  N4: {light: dim, distance_cm: 90, glasses: "off"}
+  N1: {light: bright, glasses: "off"}
+  N2: {light: bright, glasses: "on"}
+  N3: {light: dim, glasses: "on"}
+  N4: {light: dim, glasses: "off"}
 
 # Camera state after a sitting (or Ctrl+C): back to auto exposure, as config.yaml.
 restore_controls: {auto_exposure: 3, exposure_dynamic_framerate: 0, gain: 0}
