@@ -2,13 +2,28 @@
 
 Nothing is written to disk: frames only ever exist as numpy arrays.
 
+Settings come from the `camera:` section of config.yaml (`camera_settings()`): device,
+width, height, fps, fourcc and V4L2 `controls`. The camera must deliver the requested size;
+if it doesn't, opening fails (no silent fallback to another size).
+
+V4L2 controls (e.g. exposure_dynamic_framerate) are set with `v4l2-ctl`, one at a time and
+in the order given, because they depend on each other: exposure_time_absolute is refused
+while auto_exposure is on. Why exposure_dynamic_framerate matters: when it is on (the
+camera's default), auto-exposure may lengthen the exposure and drop the frame rate. On the
+UGREEN camera that meant 16.7 fps with 60 ms gaps; with it off, 28.7 fps at every size
+(measured 2026-12-09, analytics/README.md).
+
 Run:
   python -m tracker.capture                         # grab one frame and describe it
   python -m tracker.capture --stats                 # 5-minute fps / RSS / dropped-frame run
   python -m tracker.capture --stats --duration 30   # shorter run
+  python -m tracker.capture --stats --width 1920 --height 1080 --fourcc MJPG   # other mode
 """
 
 import argparse
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,6 +34,8 @@ import psutil
 
 DEVICE = "/dev/video0"  # UGREEN Camera
 WIDTH, HEIGHT = 640, 480
+DEFAULTS = {"device": DEVICE, "width": WIDTH, "height": HEIGHT, "fps": 30, "fourcc": "YUYV",
+            "buffers": 2, "controls": {}}
 # Frames thrown away so auto-exposure can settle. analytics/camera_warmup.py measured
 # 12-13 frames until brightness is stable, so 15 leaves a small margin.
 WARMUP_GRABS = 15
@@ -35,18 +52,64 @@ def cpu_temp_c() -> float | None:
         return None
 
 
-def open_camera(device: str = DEVICE, width: int = WIDTH, height: int = HEIGHT) -> cv2.VideoCapture:
+def camera_settings(cfg: dict | None) -> dict:
+    """The `camera:` section of config.yaml over DEFAULTS, checked."""
+    s = {**DEFAULTS, **((cfg or {}).get("camera") or {})}
+    s["controls"] = dict(s.get("controls") or {})
+    if not isinstance(s["fourcc"], str) or len(s["fourcc"]) != 4:
+        raise ValueError(f"camera.fourcc must be 4 letters (e.g. YUYV, MJPG), not {s['fourcc']!r}")
+    for k in ("width", "height", "fps", "buffers"):
+        if not isinstance(s[k], (int, float)) or s[k] <= 0:
+            raise ValueError(f"camera.{k} must be a number > 0")
+    return s
+
+
+def set_controls(device: str, controls: dict, run=subprocess.run) -> list[str]:
+    """Set V4L2 controls with v4l2-ctl, one at a time, in order. Returns the problems
+    (also printed); a missing v4l2-ctl or a refused control doesn't stop the tracker."""
+    if not controls:
+        return []
+    if run is subprocess.run and shutil.which("v4l2-ctl") is None:
+        msg = "v4l2-ctl not found: camera controls not set (apt package v4l-utils)"
+        print(f"camera: {msg}", file=sys.stderr)
+        return [msg]
+    problems = []
+    for name, value in controls.items():
+        r = run(["v4l2-ctl", "-d", device, "-c", f"{name}={int(value)}"],
+                capture_output=True, text=True)
+        if r.returncode != 0:
+            problems.append(f"{name}={value}: {(r.stderr or r.stdout).strip()}")
+    for p in problems:
+        print(f"camera: control not set: {p}", file=sys.stderr)
+    return problems
+
+
+def open_camera(device: str = DEVICE, width: int = WIDTH, height: int = HEIGHT, fourcc: str = "YUYV",
+                fps: float | None = None, controls: dict | None = None, run=subprocess.run,
+                capture=None, buffers: int = 2) -> cv2.VideoCapture:
     # CAP_V4L2: talk to the Linux camera driver directly. Without it OpenCV may
     # try GStreamer first, which is slower to open and uses more memory.
-    cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    cap = capture if capture is not None else cv2.VideoCapture(device, cv2.CAP_V4L2)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open {device} (in use by another process?)")
-    # YUYV = uncompressed. At 640x480 USB 2 has enough bandwidth for it, and
-    # it skips JPEG decoding, which would cost CPU on every frame (MJPG).
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"YUYV"))
+    # YUYV = uncompressed, no decoding; MJPG = JPEG per frame, needed above 640x480 at
+    # full frame rate (USB 2 bandwidth), and costs ~22 ms of CPU per 1080p frame.
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # keep only the newest frame in the driver
+    if fps:
+        cap.set(cv2.CAP_PROP_FPS, fps)
+    # Driver buffers: with 1, a frame that arrives while the previous one is still being
+    # read/decoded is lost, which halved the rate (1080p MJPG 14.3 fps, 640x480 YUYV 20.7).
+    # With 2: 28.7 fps at both, for at most one frame (~35 ms) of extra delay. Our own
+    # single slot (Camera) still keeps only the newest frame.
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, int(buffers))
+    got = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    if got != (int(width), int(height)):
+        cap.release()
+        raise RuntimeError(f"{device} gives {got[0]}x{got[1]}, not the requested {width}x{height} "
+                           f"{fourcc} (list modes: v4l2-ctl --list-formats-ext)")
+    set_controls(device, controls or {}, run)       # after the format: some reset on a mode change
     return cap
 
 
@@ -83,12 +146,15 @@ class Camera:
     """
 
     def __init__(self, device: str = DEVICE, width: int = WIDTH, height: int = HEIGHT,
-                 open_source=None):
+                 open_source=None, fourcc: str = "YUYV", fps: float | None = None,
+                 controls: dict | None = None, buffers: int = 2):
         self.device = device
         self.width = width
         self.height = height
+        self.fourcc, self.fps, self.controls, self.buffers = fourcc, fps, dict(controls or {}), buffers
         # open_source() returns a cv2.VideoCapture-like object. Tests pass a fake one.
-        self._open_source = open_source or (lambda: open_camera(device, width, height))
+        self._open_source = open_source or (lambda: open_camera(device, width, height, fourcc,
+                                                                fps, self.controls, buffers=buffers))
         self._cap = None
         self._thread = None
         self._stop = threading.Event()
@@ -103,6 +169,16 @@ class Camera:
         self._read_errors = 0
 
         self._back = None      # buffer the thread is filling (thread-only)
+
+    @classmethod
+    def from_config(cls, cfg: dict | None) -> "Camera":
+        s = camera_settings(cfg)
+        return cls(s["device"], int(s["width"]), int(s["height"]), fourcc=s["fourcc"],
+                   fps=s["fps"], controls=s["controls"], buffers=int(s["buffers"]))
+
+    @property
+    def shape(self) -> tuple:
+        return (self.height, self.width, 3)
 
     # --- lifecycle -------------------------------------------------------
     def _open(self) -> None:
@@ -188,20 +264,24 @@ class Camera:
 
 
 # --- CLI -----------------------------------------------------------------
-def run_stats(duration: float, interval: float, consumer_fps: float) -> None:
+def run_stats(duration: float, interval: float, consumer_fps: float, settings: dict | None = None) -> None:
     """Simulate the pipeline: a consumer fetches the latest frame at consumer_fps."""
     proc = psutil.Process()
     proc.cpu_percent(None)  # start the CPU measurement window
     leak_after = 60.0       # CLAUDE.md: RSS baseline taken after 60 s warm-up
     leak_limit_mb = 20.0
 
+    st = settings or camera_settings(None)
+    cam_obj = Camera(st["device"], int(st["width"]), int(st["height"]), fourcc=st["fourcc"],
+                     fps=st["fps"], controls=st["controls"], buffers=int(st["buffers"]))
     rss_start = rss_mb()
-    print(f"{DEVICE} {WIDTH}x{HEIGHT}, consumer at {consumer_fps:.0f} fps, "
+    print(f"{st['device']} {st['width']}x{st['height']} {st['fourcc']}, controls {st['controls']}, "
+          f"consumer at {consumer_fps:.0f} fps, "
           f"{duration:.0f} s, report every {interval:.0f} s")
     print(f"RSS before camera: {rss_start:.1f} MB")
 
-    buf = np.empty((HEIGHT, WIDTH, 3), np.uint8)  # reused for every get_latest()
-    with Camera() as cam:
+    buf = np.empty(cam_obj.shape, np.uint8)  # reused for every get_latest()
+    with cam_obj as cam:
         print(f"RSS after start  : {rss_mb():.1f} MB\n")
         print(f"{'t s':>5} {'cam fps':>8} {'use fps':>8} {'dropped':>8} {'total':>7} "
               f"{'RSS MB':>7} {'growth':>7} {'CPU %':>6} {'temp C':>7}")
@@ -271,10 +351,17 @@ def main() -> None:
     parser.add_argument("--interval", type=float, default=10, help="seconds between reports (default 10)")
     parser.add_argument("--consumer-fps", type=float, default=10,
                         help="how often the simulated pipeline fetches a frame (default 10)")
+    parser.add_argument("--width", type=int, help="override camera.width from config.yaml")
+    parser.add_argument("--height", type=int, help="override camera.height")
+    parser.add_argument("--fourcc", help="override camera.fourcc (YUYV, MJPG)")
     args = parser.parse_args()
 
     if args.stats:
-        run_stats(args.duration, args.interval, args.consumer_fps)
+        from tracker.pipeline import load_config
+        st = camera_settings(load_config())
+        st.update({k: v for k, v in (("width", args.width), ("height", args.height),
+                                     ("fourcc", args.fourcc)) if v})
+        run_stats(args.duration, args.interval, args.consumer_fps, st)
     else:
         describe_one_frame()
 

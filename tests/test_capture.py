@@ -2,9 +2,13 @@
 
 import time
 
-import numpy as np
+import subprocess
 
-from tracker.capture import Camera
+import cv2
+import numpy as np
+import pytest
+
+from tracker.capture import Camera, camera_settings, open_camera, set_controls
 
 W, H = 8, 6  # tiny synthetic frames
 
@@ -94,3 +98,71 @@ def test_thread_runs_and_stops_cleanly():
         assert cam.get_latest() is not None
     assert fake.released
     assert cam._thread is None
+
+
+# --- settings from config.yaml (no hardware) ----------------------------------------------
+class PropCapture:
+    """Mimics cv2.VideoCapture's set/get; `gives` is the size the 'camera' really delivers."""
+
+    def __init__(self, gives=None):
+        self.props, self.gives, self.released = {}, gives, False
+
+    def isOpened(self):
+        return True
+
+    def set(self, prop, value):
+        self.props[prop] = value
+        return True
+
+    def get(self, prop):
+        if self.gives and prop in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT):
+            return self.gives[0] if prop == cv2.CAP_PROP_FRAME_WIDTH else self.gives[1]
+        return self.props.get(prop, 0)
+
+    def release(self):
+        self.released = True
+
+
+def test_camera_settings_merge_config_over_defaults_and_check_values():
+    s = camera_settings({"camera": {"width": 1920, "height": 1080, "fourcc": "MJPG",
+                                    "controls": {"exposure_dynamic_framerate": 0}}})
+    assert (s["device"], s["width"], s["height"], s["fps"], s["fourcc"]) == ("/dev/video0", 1920, 1080, 30, "MJPG")
+    assert s["controls"] == {"exposure_dynamic_framerate": 0}
+    assert camera_settings(None)["fourcc"] == "YUYV"
+    with pytest.raises(ValueError):
+        camera_settings({"camera": {"fourcc": "MJPEG"}})
+    with pytest.raises(ValueError):
+        camera_settings({"camera": {"fps": 0}})
+
+
+def test_open_camera_applies_format_size_fps_then_controls_in_order():
+    calls = []
+    run = lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", "")
+    cap = PropCapture()
+    open_camera("/dev/video9", 1920, 1080, "MJPG", 30,
+                {"auto_exposure": 1, "exposure_time_absolute": 200}, run=run, capture=cap)
+    assert cap.props[cv2.CAP_PROP_FOURCC] == cv2.VideoWriter_fourcc(*"MJPG")
+    assert (cap.props[cv2.CAP_PROP_FRAME_WIDTH], cap.props[cv2.CAP_PROP_FRAME_HEIGHT]) == (1920, 1080)
+    assert cap.props[cv2.CAP_PROP_FPS] == 30 and cap.props[cv2.CAP_PROP_BUFFERSIZE] == 2   # 1 halved the fps
+    assert calls == [["v4l2-ctl", "-d", "/dev/video9", "-c", "auto_exposure=1"],      # one at a time,
+                     ["v4l2-ctl", "-d", "/dev/video9", "-c", "exposure_time_absolute=200"]]   # in order
+
+
+def test_open_camera_refuses_a_size_the_camera_does_not_give():
+    cap = PropCapture(gives=(640, 480))
+    with pytest.raises(RuntimeError, match="640x480, not the requested 1920x1080"):
+        open_camera("/dev/video9", 1920, 1080, "YUYV", capture=cap)
+    assert cap.released                                               # no silent fallback
+
+
+def test_a_refused_control_is_reported_but_does_not_stop_the_camera(capsys):
+    run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "Permission denied")
+    assert set_controls("/dev/video9", {"exposure_time_absolute": 200}, run) == \
+        ["exposure_time_absolute=200: Permission denied"]
+    assert "control not set" in capsys.readouterr().err
+    assert set_controls("/dev/video9", {}, run) == []
+
+
+def test_camera_from_config_has_the_capture_shape():
+    cam = Camera.from_config({"camera": {"width": 1920, "height": 1080, "fourcc": "MJPG"}})
+    assert cam.shape == (1080, 1920, 3) and cam.fourcc == "MJPG" and cam.fps == 30 and cam.buffers == 2
