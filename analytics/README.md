@@ -543,3 +543,19 @@ Raw `signals` are deleted after 14 days, and Seeker is meant to collect head-mov
 - **Head speed:** deg/s between consecutive seconds, on per-second mean yaw and pitch. Taken frame to frame, it read ~9°/s while sitting still, because head-pose jitter is ~1.7° per frame. On per-second means: ~2.2°/s in the protocol sessions, ~4.2°/s in the 36-min work session (10).
 - **A look_away left open** (the tracker was stopped while I looked away, event 41 on 2026-12-01) first filled every later minute with 60 s. Now it ends where the face frames stop (a gap > 10 s) or at the next present/absent/look_away event.
 - **Backfill on 2026-12-08:** 201 minutes from 1–8 December (134 outside sessions). Session 10 gives 9.2 blinks/min of eye time (9.0 in the earlier analysis), and 7 look_aways for 49.5 s.
+
+## Camera frame rate: the cause of uneven eye frames (Part C, T1, 2026-12-09/10)
+The eye path asked for 15 fps but got frames 60 ms and 105–118 ms apart (38% of the time in gaps over 100 ms), so short blinks fell between frames. Two separate causes, both in the capture, not in the detectors:
+
+| setting | 1080p MJPG | 640x480 YUYV |
+|---|---|---|
+| `exposure_dynamic_framerate=1` (the camera's default), auto exposure | 16.7 fps, gaps to 60 ms | 16.7 fps |
+| dynamic framerate off, auto or manual 10–33 ms | 28.7 fps, gaps ≤ 36 ms | 28.7 fps |
+| driver buffers 1 (`CAP_PROP_BUFFERSIZE`), reading with `read()` | 14.3 fps | 20.7 fps |
+| driver buffers 2 or 4 | 28.6–28.7 fps | 28.6–28.7 fps |
+
+- **Dynamic framerate:** with it on, auto-exposure may lengthen the exposure beyond one frame time, so the camera slows down in ordinary room light. Off, it keeps 28.7 fps at every size. The "30 fps" on the box is nominal: frames arrive every 33–36 ms. In dim light the image gets darker instead (the Taguchi study's dim condition will show how much).
+- **One driver buffer:** a frame that arrives while the previous one is still being read and decoded has nowhere to go and is lost, which halves the rate. Two buffers add at most one frame (~35 ms) of delay. The Camera's own single slot still keeps only the newest frame.
+- **Cost:** decoding 1080p MJPG takes ~22 ms per frame. At 28.7 fps the capture thread alone uses ~63% of one core, because it decodes every frame, including those the paths don't use.
+
+**Now (config.yaml `camera:`):** 640x480 YUYV, 2 buffers, dynamic framerate off, face path ÷2 = 320x240. A 70 s tracker run gave eye frames at a median of 69 ms (p95 73 ms), no gaps over 100 ms, CPU 91% of one core, RSS 129 MB. The capture size, `downsample`, rates and exposure are chosen by the Taguchi study (L9 × L4).
