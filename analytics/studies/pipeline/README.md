@@ -49,6 +49,7 @@ Distance was dropped from the noise (2026-12-10): I always sit at the same place
 `python -m analytics.image_quality light` (tracker stopped, ~3 s) reads the room's light through the camera at a **fixed 30 ms exposure, gain 0**. On auto exposure the camera compensates for the light, so neither the picture nor the fps would tell a dim room from a bright one; at a fixed exposure the grey level follows the light (linear: 18.5 / 34.9 / 48.1 at 10 / 20 / 30 ms in lamp light, 2026-12-10).
 - Light level = mean grey level (0–255) of the centre of the frame (where the face is) over 30 frames, plus the share of clipped pixels. Three readings in a row: 18.2–19.4 at 10 ms.
 - bright / dim: by `light_boundary` in `l9.yaml`, set from one reading in each of my setups (no universal number: it depends on the room and the camera). Heavy clipping (> 20%) counts as bright.
+- **My setups (2026-12-10): bright 49, dim 33, boundary 41** (midway). Dim has about 2/3 of bright's light; readings repeat within ±1, so the two are clearly apart.
 - The runner measures it before every run (the camera is free then), records `light_level` in `results.csv`, and warns before the "press Enter" prompt if the room doesn't match the sitting.
 
 ## How to run a sitting
