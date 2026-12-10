@@ -5,7 +5,7 @@ import numpy as np
 
 import pytest
 
-from tracker.pipeline import Pipeline, load_config, load_detectors
+from tracker.pipeline import Pipeline, load_config, load_detectors, processing_size
 
 SRC = (48, 64, 3)  # small synthetic "camera" frame (h, w, c)
 W, H = 32, 24      # processing size
@@ -89,9 +89,19 @@ def test_alloc_mode_makes_new_arrays_each_frame():
 
 
 def test_config_has_pipeline_settings():
-    cfg = load_config()["pipeline"]
-    assert 5 <= cfg["fps"] <= 10      # CLAUDE.md budget
-    assert (cfg["width"], cfg["height"]) == (320, 240)
+    cfg = load_config()
+    assert 5 <= cfg["pipeline"]["fps"] <= 10      # CLAUDE.md budget
+    assert processing_size(cfg) == (320, 240)     # 640x480 / downsample 2
+
+
+def test_processing_size_is_capture_size_over_downsample():
+    cam = {"camera": {"width": 1920, "height": 1080}}
+    assert processing_size({**cam, "pipeline": {"downsample": 3}}) == (640, 360)
+    assert processing_size({**cam, "pipeline": {"downsample": 6}}) == (320, 180)
+    assert processing_size({**cam, "pipeline": {"downsample": 12}}) == (160, 90)
+    assert processing_size({"pipeline": {"width": 300, "height": 200}}) == (300, 200)   # older form
+    with pytest.raises(ValueError):
+        processing_size({"pipeline": {"downsample": 0.5}})
 
 
 def test_copy_small_returns_a_copy_and_seq():

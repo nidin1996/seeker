@@ -30,7 +30,7 @@ import numpy as np
 import psutil
 import yaml
 
-from tracker.capture import HEIGHT, WIDTH, Camera, rss_mb
+from tracker.capture import HEIGHT, WIDTH, Camera, camera_settings, rss_mb
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.yaml"
 # Count page faults for this thread only (the pipeline loop), not the camera thread.
@@ -40,6 +40,20 @@ _RUSAGE = getattr(resource, "RUSAGE_THREAD", resource.RUSAGE_SELF)
 def load_config(path: Path = CONFIG_PATH) -> dict:
     with open(path) as f:
         return yaml.safe_load(f) or {}
+
+
+def processing_size(cfg: dict) -> tuple[int, int]:
+    """Face-path size (width, height) = capture size / pipeline.downsample. Without
+    `downsample`, the older pipeline.width / height. Downsampling keeps the capture's
+    aspect ratio, so YuNet's box scales back to the frame with one factor."""
+    cam = camera_settings(cfg)
+    p = cfg.get("pipeline", {})
+    r = p.get("downsample")
+    if r is None:
+        return int(p.get("width", 320)), int(p.get("height", 240))
+    if not isinstance(r, (int, float)) or r < 1:
+        raise ValueError("pipeline.downsample must be a number >= 1")
+    return int(round(cam["width"] / r)), int(round(cam["height"] / r))
 
 
 def minor_faults() -> int:
@@ -338,7 +352,7 @@ class EyePath:
 
 
 def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: bool,
-        detectors_cfg: dict | None, threads: int | None = None) -> dict:
+        detectors_cfg: dict | None, threads: int | None = None, cfg: dict | None = None) -> dict:
     proc = psutil.Process()
     threads = apply_opencv_threads(threads)  # before any model is created
     rss_before_models = rss_mb()
@@ -355,15 +369,16 @@ def run(mode: str, duration: float, fps: float, width: int, height: int, quiet: 
     present_log = np.zeros(max_frames, dtype=bool)
     n = 0
 
-    with Camera() as cam:
-        pipe = Pipeline(cam, width, height, reuse=(mode == "reuse"), detectors=detectors)
+    with Camera.from_config(cfg) as cam:
+        pipe = Pipeline(cam, width, height, reuse=(mode == "reuse"), detectors=detectors,
+                        src_shape=cam.shape)
         while cam.get_latest() is None:  # wait for the first frame
             time.sleep(0.01)
         rss_start = rss_mb()
         names = [d.name for d in detectors] or ["none"]
 
         if not quiet:
-            print(f"mode={mode}  {WIDTH}x{HEIGHT} -> {width}x{height} + gray  at {fps:g} fps "
+            print(f"mode={mode}  {cam.width}x{cam.height} -> {width}x{height} + gray  at {fps:g} fps "
                   f"for {duration:g} s  detectors: {', '.join(names)}  OpenCV threads: {threads}")
             print(f"RSS before models {rss_before_models:.1f} MB, after models "
                   f"{rss_after_models:.1f} MB, after camera start {rss_start:.1f} MB\n")
@@ -517,9 +532,8 @@ def main() -> None:
     if args.compare_detectors:
         compare_detectors(args.duration, threads)
         return
-    s = run(args.mode, args.duration, pcfg.get("fps", 10), pcfg.get("width", 320),
-            pcfg.get("height", 240), args.quiet,
-            cfg.get("detectors") if args.detectors == "on" else None, threads)
+    s = run(args.mode, args.duration, pcfg.get("fps", 10), *processing_size(cfg), args.quiet,
+            cfg.get("detectors") if args.detectors == "on" else None, threads, cfg)
     if args.json:
         print(json.dumps(s))
     else:
