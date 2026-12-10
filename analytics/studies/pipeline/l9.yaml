@@ -54,8 +54,8 @@ noise:
   N4: {light: dim, glasses: "off"}
 
 # bright / dim boundary of `python -m analytics.image_quality light` (centre grey level at a
-# fixed 30 ms exposure). Set from one reading in each of my setups; null until measured.
-light_boundary: null
+# fixed 30 ms exposure). Set from one reading in each of my setups.
+light_boundary: 41     # midway: my bright setup read 49, my dim setup 33 (2026-12-10)
 
 # Camera state after a sitting (or Ctrl+C): back to auto exposure, as config.yaml.
 restore_controls: {auto_exposure: 3, exposure_dynamic_framerate: 0, gain: 0}
