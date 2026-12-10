@@ -95,6 +95,7 @@ class Step:
     beep_offsets: list[float] = field(default_factory=list)   # s after the step's start
     cues: list[Cue] = field(default_factory=list)       # cue steps: interval label per action
     warn_s: float = 2.0
+    speak: str | None = None                            # short spoken cue (default: say)
 
 
 @dataclass
@@ -139,6 +140,9 @@ def load_protocol(name_or_path: str) -> Protocol:
         if not isinstance(s["duration_s"], (int, float)) or s["duration_s"] <= 0:
             raise ProtocolError(f"{p.name} step {i}: duration_s must be a number > 0")
         steps.append(Step(str(s["say"]), s["label"], float(s["duration_s"])))
+    for step, s in zip(steps, steps_raw):
+        if s.get("speak") is not None:
+            step.speak = str(s["speak"])
     for key in ("prepare_s", "grace_s"):
         if float(data.get(key, 0)) < 0:
             raise ProtocolError(f"{p.name}: {key} must be >= 0")
@@ -253,12 +257,57 @@ def beep(out=sys.stdout) -> None:
         threading.Thread(target=play, daemon=True).start()
 
 
+# --- speech -------------------------------------------------------------------------------
+SPEECH_DELAY_S = 0.25   # start after the beep's tone: both share the Pi's headphone output
+
+
+class Speaker:
+    """Speak a short cue aloud with espeak-ng (or espeak) on the Pi's audio output, for
+    following a protocol without reading the screen (e.g. glasses off). Runs in the
+    background, so the protocol's fixed schedule isn't delayed; a new cue cuts off one still
+    being spoken. Text only goes to espeak's argument list: nothing is written to disk.
+    Without espeak installed it does nothing."""
+
+    def __init__(self, exe: str | None = "auto", popen=subprocess.Popen, delay: float = SPEECH_DELAY_S,
+                 rate_wpm: int = 160):
+        self.exe = (shutil.which("espeak-ng") or shutil.which("espeak")) if exe == "auto" else exe
+        self.popen, self.delay, self.rate = popen, delay, rate_wpm
+        self._proc = None
+        self._lock = threading.Lock()
+
+    def __call__(self, text: str, wait: bool = False) -> None:
+        if not self.exe or not text:
+            return
+
+        def run():
+            if self.delay:
+                time.sleep(self.delay)
+            with self._lock:
+                if self._proc is not None and self._proc.poll() is None:
+                    self._proc.terminate()                    # the newest cue matters
+                try:
+                    self._proc = self.popen([self.exe, "-s", str(self.rate), text],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError:
+                    self._proc = None
+            if wait and self._proc is not None:
+                self._proc.wait()
+        if wait:
+            run()
+        else:
+            threading.Thread(target=run, daemon=True).start()
+
+
+speak = Speaker()
+
+
 # --- runner -------------------------------------------------------------------------------
 class Runner:
     def __init__(self, protocol: Protocol, store, out=sys.stdout, beep_fn=beep,
-                 mono=time.monotonic, wall=time.time, sleep=time.sleep):
+                 mono=time.monotonic, wall=time.time, sleep=time.sleep, speak_fn=None):
         self.p, self.store, self.out = protocol, store, out
         self.beep = beep_fn
+        self.speak = speak_fn or (lambda text: None)      # the CLI passes `speak`; tests don't
         self.mono, self.wall, self.sleep = mono, wall, sleep
         self.db = store.path
         with closing(connect(self.db)):    # create the tables up front
@@ -288,6 +337,7 @@ class Runner:
         try:
             self._say(f"\nProtocol '{p.name}': {len(p.steps)} steps, {p.total_s / 60:.1f} min. "
                       f"Session {sid}.\n{p.description}\n")
+            self.speak("Get ready")
             self._wait_until(mono0 + p.prepare_s, "Get ready... ")
             # Fixed schedule from t0: a slow print or beep can't push later steps back.
             starts = np.cumsum([0.0] + [s.duration_s for s in p.steps]) + mono0 + p.prepare_s
@@ -297,6 +347,7 @@ class Runner:
                     self.beep()
                 self._say(f"[{i + 1}/{len(p.steps)}]  {step.say}   ({step.duration_s:.0f} s, "
                           f"label: {step.label})")
+                self.speak(step.speak or step.say)
                 for k, off in enumerate(step.beep_offsets, 1):
                     self._wait_until(starts[i] + off, f"      beep {k}/{len(step.beep_offsets)} in")
                     self.beep()                          # the instant label is the beep's time
@@ -306,6 +357,7 @@ class Runner:
                     self._wait_until(starts[i] + cue.start - step.warn_s, "      next action in")
                     self._say(f"      ({k}/{len(step.cues)}) next: {cue.say} for {cue.end - cue.start:.0f} s"
                               f"  (start at the beep, stop at the double beep)")
+                    self.speak(f"Next: {cue.say}")
                     self._wait_until(starts[i] + cue.start, "      ")
                     self.beep()
                     self._wait_until(starts[i] + cue.end, "      ")
@@ -321,6 +373,7 @@ class Runner:
             status = "completed"
             self.beep()
             self._say("Done. Thank you!")
+            self.speak("Done")
         except KeyboardInterrupt:
             now = self.mono()
             if step_start is not None and now > step_start:              # keep the partial step
@@ -357,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
               "(or add --force to run anyway)", file=sys.stderr)
         return 1
     try:
-        result = Runner(proto, store).run()
+        result = Runner(proto, store, speak_fn=speak).run()
     except SessionError as e:
         print(f"Can't start: {e}", file=sys.stderr)
         return 1

@@ -9,16 +9,18 @@
 #   4. 30 cued blinks at random 2-5 s gaps: cued-blink recall, the blink ground truth
 # The face is on screen throughout (face detection rate); dip separation comes from the
 # EAR of the whole run. grace_s 0.8 is the reaction time to a beep (as in blink.yaml);
-# look_away's +-3 s tolerance covers the turn.
+# look_away's +-3 s tolerance covers the turn. `speak`: the short cue espeak says aloud (glasses
+# off); the 30 cued blinks stay beeps only, a spoken word is too long for their timing.
 name: pipeline
 description: Blink normally, hold still, look left and right, then blink once at each of 30 beeps.
 prepare_s: 10
 grace_s: 0.8
 steps:
-  - {say: "Look at the screen and blink normally",                   label: normal_blinks, duration_s: 60}
-  - {say: "Look at the screen and hold COMPLETELY STILL",            label: still,         duration_s: 20}
-  - {say: "Turn your head to the LEFT, away from the screen",        label: look_away,     duration_s: 10}
-  - {say: "Back to the screen",                                      label: present,       duration_s: 10}
-  - {say: "Turn your head to the RIGHT, away from the screen",       label: look_away,     duration_s: 10}
-  - {say: "Back to the screen",                                      label: present,       duration_s: 10}
-  - {say: "Blink ONCE at each beep. Keep your eyes open between beeps.", label: present, beeps: 30, gap_s: [2, 5], beep_label: blink}
+  - {say: "Look at the screen and blink normally",                   label: normal_blinks, duration_s: 60, speak: "Blink normally"}
+  - {say: "Look at the screen and hold COMPLETELY STILL",            label: still,         duration_s: 20, speak: "Hold still"}
+  - {say: "Turn your head to the LEFT, away from the screen",        label: look_away,     duration_s: 10, speak: "Turn left"}
+  - {say: "Back to the screen",                                      label: present,       duration_s: 10, speak: "Back"}
+  - {say: "Turn your head to the RIGHT, away from the screen",       label: look_away,     duration_s: 10, speak: "Turn right"}
+  - {say: "Back to the screen",                                      label: present,       duration_s: 10, speak: "Back"}
+  - {say: "Blink ONCE at each beep. Keep your eyes open between beeps.", label: present, beeps: 30, gap_s: [2, 5], beep_label: blink,
+     speak: "Blink once at each beep"}

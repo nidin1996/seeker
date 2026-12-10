@@ -341,3 +341,56 @@ def test_pipeline_yaml_loads():
     beeps = p.steps[-1]
     assert beeps.beep_label == "blink" and len(beeps.beep_offsets) == 30  # the ground truth
     assert 3.5 * 60 < p.total_s < 5 * 60                            # ~4 min per Taguchi run
+
+
+# --- speech (espeak) ------------------------------------------------------------------------
+from analytics.protocol import Speaker  # noqa: E402
+
+
+class FakeProc:
+    def __init__(self, argv, **kw):
+        self.argv, self.done, self.terminated = argv, False, False
+
+    def poll(self):
+        return 0 if self.done else None
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self):
+        self.done = True
+
+
+def test_speaker_runs_espeak_with_the_text_and_cuts_off_the_previous_cue():
+    procs = []
+    sp = Speaker(exe="/usr/bin/espeak-ng", popen=lambda argv, **kw: procs.append(FakeProc(argv)) or procs[-1],
+                 delay=0)
+    sp("Hold still", wait=False)
+    import time
+    deadline = time.monotonic() + 2
+    while not procs and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert procs[0].argv == ["/usr/bin/espeak-ng", "-s", "160", "Hold still"]   # argv, not a shell
+    sp("Turn left", wait=True)
+    assert procs[0].terminated and procs[1].argv[-1] == "Turn left"
+
+
+def test_speaker_without_espeak_does_nothing():
+    calls = []
+    Speaker(exe=None, popen=lambda *a, **k: calls.append(a))("Hold still", wait=True)
+    assert calls == []
+
+
+def test_runner_speaks_each_step_short_cue_or_its_text(tmp_path):
+    p = proto(("present", 10), ("still", 10))
+    p.steps[1].speak = "Hold still"
+    said = []
+    r, *_ = run(tmp_path, p, speak_fn=said.append)
+    r.run()
+    assert said == ["Get ready", "do present", "Hold still", "Done"]
+
+
+def test_pipeline_yaml_has_short_spoken_cues():
+    p = load_protocol("pipeline")
+    assert [s.speak for s in p.steps] == ["Blink normally", "Hold still", "Turn left", "Back",
+                                          "Turn right", "Back", "Blink once at each beep"]
