@@ -45,15 +45,21 @@ Distance was dropped from the noise (2026-12-10): I always sit at the same place
 
 **Decision rule** (CLAUDE.md): drop settings over budget (CPU > 200% of one core, RSS over cap, > 75 °C, swap); require detection ≥ 0.98 and blink recall ≥ 0.9; choose the lowest CPU. Then a general rule (face px, fps) for auto-calibration.
 
+## Bright or dim? The light meter
+`python -m analytics.image_quality light` (tracker stopped, ~3 s) reads the room's light through the camera at a **fixed 30 ms exposure, gain 0**. On auto exposure the camera compensates for the light, so neither the picture nor the fps would tell a dim room from a bright one; at a fixed exposure the grey level follows the light (linear: 18.5 / 34.9 / 48.1 at 10 / 20 / 30 ms in lamp light, 2026-12-10).
+- Light level = mean grey level (0–255) of the centre of the frame (where the face is) over 30 frames, plus the share of clipped pixels. Three readings in a row: 18.2–19.4 at 10 ms.
+- bright / dim: by `light_boundary` in `l9.yaml`, set from one reading in each of my setups (no universal number: it depends on the room and the camera). Heavy clipping (> 20%) counts as bright.
+- The runner measures it before every run (the camera is free then), records `light_level` in `results.csv`, and warns before the "press Enter" prompt if the room doesn't match the sitting.
+
 ## How to run a sitting
 1. Stop your tracker and any open session (`python -m tracker.sessions stop`): each run starts its own tracker and session.
-2. Set up the sitting's conditions (table above) and keep them for the whole sitting.
+2. Set up the sitting's conditions (table above) and keep them for the whole sitting. `python -m analytics.image_quality light` confirms bright or dim.
 3. `python -m analytics.studies.pipeline.taguchi run --sitting N1`
    - The 9 runs come in a random order, drawn once per sitting (`orders.json`), so tiredness or changing daylight doesn't always hit the same settings.
    - Before each run it waits for Enter, so you can rest between runs.
    - The head-pose screen range is calibrated once, with the first run's tracker (`--no-calibrate` to skip).
    - Ctrl+C stops the sitting; the same command resumes it (completed runs are skipped, an aborted run is redone).
-   - Each run adds a row to `results.csv` (session, config hash, median face height in full-frame px). The tracker's output goes to `data/taguchi_tracker.log`.
+   - Each run adds a row to `results.csv` (session, config hash, median face height in full-frame px, light level). The tracker's output goes to `data/taguchi_tracker.log`.
 4. `python -m analytics.studies.pipeline.taguchi status` shows the runs done per sitting.
 
 `results.csv` and `orders.json` are raw results and stay out of git; this README gets the summarised results.
