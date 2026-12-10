@@ -88,8 +88,8 @@ def test_pipeline_gives_headpose_the_presence_result():
 
 
 # --- screen range + calibration (1b) ------------------------------------------------------
-from tracker.detectors.headpose import (calibrate, outside_screen, read_angles, screen_range,  # noqa: E402
-                                        write_screen_to_config)
+from tracker.detectors.headpose import (calibrate, latest_screen, outside_screen, read_angles,  # noqa: E402
+                                        save_screen, screen_range)
 
 SCREEN = {"yaw": [-20.0, 20.0], "pitch": [-10.0, 15.0]}
 
@@ -125,20 +125,17 @@ events:
 """
 
 
-def test_write_screen_adds_then_replaces_and_keeps_comments(tmp_path):
-    import yaml
-    cfg = tmp_path / "config.yaml"
-    cfg.write_text(CONFIG)
-    write_screen_to_config(cfg, {"yaw": [-21.0, 19.0], "pitch": [-13.0, 15.0]}, "2026-12-01 16:00")
-    text = cfg.read_text()
-    assert "# keep me" in text and "# comment stays" in text and "\n\nevents:" in text
-    hp = yaml.safe_load(text)["detectors"]["headpose"]
-    assert hp["screen"] == {"yaw": [-21.0, 19.0], "pitch": [-13.0, 15.0]} and hp["k_yaw"] == 0.5
-    write_screen_to_config(cfg, {"yaw": [-5.0, 5.0], "pitch": [-1.0, 1.0]}, "2026-12-02 09:00")
-    text2 = cfg.read_text()
-    assert text2.count("screen:") == 1 and "2026-12-02 09:00" in text2
-    assert yaml.safe_load(text2)["detectors"]["headpose"]["screen"]["yaw"] == [-5.0, 5.0]
-    assert yaml.safe_load(text2)["events"]["presence"]["present_after_s"] == 3
+def test_save_and_latest_screen_per_method(tmp_path):
+    db = tmp_path / "s.db"
+    assert latest_screen(db, "baseline") is None                       # no table yet: fall back to config
+    save_screen(db, {"yaw": [-21.0, 19.0], "pitch": [-13.0, 15.0]}, "baseline", ts=100.0, session_id=4)
+    save_screen(db, {"yaw": [-30.0, 25.0], "pitch": [-9.0, 9.0]}, "full", ts=150.0)
+    save_screen(db, {"yaw": [-5.0, 5.0], "pitch": [-1.0, 1.0]}, "baseline", ts=200.0)
+    assert latest_screen(db, "baseline") == {"yaw": [-5.0, 5.0], "pitch": [-1.0, 1.0], "ts": 200.0}
+    assert latest_screen(db, "full")["yaw"] == [-30.0, 25.0]           # each method its own range
+    import sqlite3
+    with sqlite3.connect(db) as c:                                      # history is kept, with session
+        assert c.execute("SELECT count(*), max(session_id) FROM screen_calibrations").fetchone() == (3, 4)
 
 
 def _signals_db(path, samples):
@@ -176,19 +173,19 @@ def test_calibrate_end_to_end_with_fake_tracker_signals(tmp_path):
     def sleep(s):
         clock["t"] += s
 
-    screen = calibrate(tmp_path / "s.db", cfg, out=lines.append, wall=lambda: clock["t"], sleep=sleep,
-                       beep=lambda: beeps.append(clock["t"]))["baseline"]
+    screen = calibrate(tmp_path / "s.db", out=lines.append, wall=lambda: clock["t"], sleep=sleep,
+                       beep=lambda: beeps.append(clock["t"]), session_id=7)["baseline"]
     assert screen["corners"]["top-left"] == [-15.0, -8.0]               # head travel (0.4 s) skipped
     assert screen["yaw"] == [-21.0, 19.0] and screen["pitch"] == [-13.0, 15.0]
     assert len(beeps) == 5 and "TOP-LEFT" in lines[4]
-    import yaml
-    assert yaml.safe_load(cfg.read_text())["detectors"]["headpose"]["screen"]["yaw"] == [-21.0, 19.0]
+    assert latest_screen(tmp_path / "s.db", "baseline")["yaw"] == [-21.0, 19.0]   # saved to the database
+    assert cfg.read_text() == CONFIG                                   # config.yaml untouched
 
 
 def test_calibrate_refuses_without_running_tracker(tmp_path):
     _signals_db(tmp_path / "s.db", [(1.0, 0.0, 0.0)])                  # last angle long ago
     with pytest.raises(RuntimeError, match="tracker running"):
-        calibrate(tmp_path / "s.db", tmp_path / "c.yaml", out=lambda *_: None,
+        calibrate(tmp_path / "s.db", out=lambda *_: None,
                   wall=lambda: 5000.0, sleep=lambda s: None, beep=lambda: None)
 
 
@@ -317,7 +314,6 @@ def test_calibrate_both_methods_from_the_same_head_movements(tmp_path):
     """Method 'both': each method's own logged angles give its own range (screen, screen_full).
     Here 'full' measures 1.5x larger angles than baseline for the same head turns."""
     import sqlite3
-    import yaml
     db = sqlite3.connect(tmp_path / "b.db")
     with db:
         db.execute("CREATE TABLE signals (ts REAL, session_id INTEGER, detector TEXT, name TEXT, "
@@ -330,16 +326,14 @@ def test_calibrate_both_methods_from_the_same_head_movements(tmp_path):
             for m, f in (("baseline", 1.0), ("full", 1.5)):
                 db.execute("INSERT INTO signals VALUES (?, NULL, 'headpose', ?, ?, 1)", (ts, f"yaw_{m}", y * f))
                 db.execute("INSERT INTO signals VALUES (?, NULL, 'headpose', ?, ?, 1)", (ts, f"pitch_{m}", p * f))
-    cfg = tmp_path / "config.yaml"
-    cfg.write_text(CONFIG)
     clock = {"t": 1000.0}
-    screens = calibrate(tmp_path / "b.db", cfg, out=lambda *_: None, wall=lambda: clock["t"],
+    screens = calibrate(tmp_path / "b.db", out=lambda *_: None, wall=lambda: clock["t"],
                         sleep=lambda s: clock.__setitem__("t", clock["t"] + s), beep=lambda: None,
                         methods=("baseline", "full"))
     assert screens["baseline"]["yaw"] == [-21.0, 19.0]
     assert screens["full"]["yaw"] == [-29.0, 26.0]                 # -16*1.5-5, 14*1.5+5
-    hp = yaml.safe_load(cfg.read_text())["detectors"]["headpose"]
-    assert hp["screen"]["yaw"] == [-21.0, 19.0] and hp["screen_full"]["yaw"] == [-29.0, 26.0]
+    assert latest_screen(tmp_path / "b.db", "baseline")["yaw"] == [-21.0, 19.0]
+    assert latest_screen(tmp_path / "b.db", "full")["yaw"] == [-29.0, 26.0]
 
 
 def test_screen_for_and_calibrated_methods():
