@@ -573,3 +573,9 @@ The eye path asked for 15 fps but got frames 60 ms and 105–118 ms apart (38% o
 - The face is on screen the whole time, for the face detection rate. Dip separation (the tie-breaker) comes from the EAR of the whole run.
 - `grace_s` 0.8 is the reaction time to a beep, as in `blink.yaml`. look_away's ±3 s tolerance covers the turn.
 - `analytics.metrics` scores look_away, jitter and blinks from the labels, so `python -m analytics.report <session_id>` works on a single run. The study's runner (step 20) adds the detection rate, the blink-rate guard and dip separation.
+
+## Screen range in the database (Part C, step 19b-1, 2026-12-10)
+The camera isn't fixed, and the head-pose screen range only holds for the camera position it was calibrated at. On 2026-12-10 the straight-ahead yaw was +6.6° (median) against −4…+2.5° on 1–8 December, and 14.4% of head-pose frames were past the right edge of the 2026-12-01 range (0–4.3% before): the camera had moved.
+- `python -m tracker.detectors.headpose calibrate` now saves to a `screen_calibrations` table (time, session, method, yaw/pitch range, corner medians), kept forever as a history of where the camera was. config.yaml's `screen:` / `screen_full:` are only the fallback before the first stored calibration; the file no longer changes on every calibration.
+- The tracker loads the newest range at start and again when a session starts, so calibrate → start the session works without a restart. The headpose detector's `away` flag gets the same range.
+- Next (19b-2): calibration runs by default before `tracker.sessions start` and before every protocol, including each Taguchi run.
