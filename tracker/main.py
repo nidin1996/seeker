@@ -20,7 +20,7 @@ from tracker.capture import Camera, cpu_temp_c
 from tracker.detectors.headpose import outside_screen, screen_for
 from tracker.events import Event, look_away_debouncer, presence_debouncer
 from tracker.pipeline import (EyePath, Pipeline, apply_opencv_threads, load_config, load_detectors,
-                              split_detectors)
+                              processing_size, split_detectors)
 from tracker.store import Store
 
 RSS_WARN_MB = 512  # CLAUDE.md: tracker target RSS
@@ -33,10 +33,11 @@ class Tracker:
 
     SESSION_REFRESH_S = 2.0  # how often to re-read the open session (CLI may change it)
 
-    def __init__(self, cfg: dict | None = None, camera_factory=Camera, detectors=None,
+    def __init__(self, cfg: dict | None = None, camera_factory=None, detectors=None,
                  store: Store | None = None, wall=time.time, mono=time.monotonic, log=print):
         self.cfg = cfg if cfg is not None else load_config()
-        self.camera_factory = camera_factory
+        # Default: the camera from config.yaml's `camera:` section. Tests pass a fake.
+        self.camera_factory = camera_factory or (lambda: Camera.from_config(self.cfg))
         self._detectors = detectors      # None = load from config in start()
         self.store = store
         self.wall, self.mono, self.log = wall, mono, log
@@ -63,7 +64,7 @@ class Tracker:
     # --- lifecycle -----------------------------------------------------------
     def start(self) -> "Tracker":
         pcfg = self.cfg.get("pipeline", {})
-        size = (pcfg.get("width", 320), pcfg.get("height", 240))
+        size = processing_size(self.cfg)     # capture size / pipeline.downsample
         if self.store is None:
             self.store = Store(self.cfg.get("store", {}).get("path", "data/seeker.db"))
         if self._detectors is None:
@@ -82,14 +83,16 @@ class Tracker:
             on_result.append(self.signals.log_result)
             self.signals.start()
         face_dets, eye_dets = split_detectors(self._detectors)
-        self.pipeline = Pipeline(self.camera, *size, detectors=face_dets, on_result=on_result)
+        src_shape = getattr(self.camera, "shape", None) or (480, 640, 3)
+        self.pipeline = Pipeline(self.camera, *size, detectors=face_dets, on_result=on_result,
+                                 src_shape=src_shape)
         if eye_dets:
             # Fast path in its own thread (blinks need >= 15 fps). The face path starts
             # first so the eye path has a face box to work with.
             ecfg = self.cfg.get("detectors", {}).get("eyes", {})
             eye_hooks = [self.handle_eye_result] + ([self.signals.log_result] if self.signals else [])
             self.eye_path = EyePath(self.camera, self.pipeline, eye_dets, on_result=eye_hooks,
-                                    max_box_age_s=ecfg.get("max_box_age_s", 0.5))
+                                    max_box_age_s=ecfg.get("max_box_age_s", 0.5), src_shape=src_shape)
         self.pipeline.start(pcfg.get("fps", 10))
         if self.eye_path is not None:
             self.eye_path.start(pcfg.get("eye_fps", 15))
