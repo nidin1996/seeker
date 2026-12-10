@@ -14,19 +14,25 @@ Which pipeline settings give reliable presence, head pose and **blinks** within 
 
 | run | A: eye fps | B: face fps | C: downsample → face path | D: exposure |
 |---|---|---|---|---|
-| 1 | 10 | 5 | ÷3 → 640x360 | auto + dynamic framerate |
+| 1 | 10 | 5 | ÷3 → 640x360 | sharp 10 ms |
 | 2 | 10 | 8 | ÷6 → 320x180 | auto |
-| 3 | 10 | 12 | ÷9 → 213x120 | manual 20 ms, gain 80 |
-| 4 | 15 | 5 | ÷6 | manual |
-| 5 | 15 | 8 | ÷9 | auto + dynamic |
+| 3 | 10 | 12 | ÷9 → 213x120 | blurred 30 ms |
+| 4 | 15 | 5 | ÷6 | blurred 30 ms |
+| 5 | 15 | 8 | ÷9 | sharp 10 ms |
 | 6 | 15 | 12 | ÷3 | auto |
 | 7 | 28 | 5 | ÷9 | auto |
-| 8 | 28 | 8 | ÷3 | manual |
-| 9 | 28 | 12 | ÷6 | auto + dynamic |
+| 8 | 28 | 8 | ÷3 | blurred 30 ms |
+| 9 | 28 | 12 | ÷6 | sharp 10 ms |
 
 - No ÷1 or ÷2: YuNet's cost grows with the pixel count (36.5 ms at 320x240), so 1920x1080 (~1 s per frame) and 960x540 (~250 ms) can't reach even 5 face fps. Blinks don't need them: the eye crop is always cut from the full 1080p frame.
 - ÷9 instead of ÷12: the face is ~520 px tall at 1080p at my desk, so ~58 px at ÷9 (~39 px if I sat at 90 cm); ÷12 (~43 px, ~29 at 90 cm) risks losing the face, which would also stop the eye path and muddle the effect of eye fps on blinks. ÷3/÷6/÷9 are also evenly spaced.
-- Exposure as V4L2 controls: auto = `auto_exposure 3`; dynamic framerate on/off; manual = `auto_exposure 1`, `exposure_time_absolute 200` (20 ms), `gain 80`. Controls outlive the tracker, so every run sets all of them, and the camera goes back to auto after a sitting.
+- Exposure = sharpness vs noise for a fast-moving eyelid, all at the full ~28.7 fps (dynamic framerate off):
+  - sharp: manual 10 ms, gain 100 (`auto_exposure 1`, `exposure_time_absolute 100`): little motion blur, more gain;
+  - auto: `auto_exposure 3`, the camera decides (today's setting);
+  - blurred: manual 30 ms, gain 0 (`exposure_time_absolute 300`): clean, but the eyelid smears, and darkest in dim light.
+
+  Controls outlive the tracker, so every run sets all of them, and the camera goes back to auto after a sitting.
+- **Auto + dynamic framerate was dropped (2026-12-10).** In my room's light it falls to 16.7 fps (62 ms gaps), so run 9 would have asked for 28 eye fps and got ≤ 16.7: a blink missed there would count against eye fps when exposure caused it. A first look at the three levels in dim light (level 31–44): all 28.6–28.7 fps; picture brightness sharp 64, auto 39, blurred 42.
 
 **Outer array: what we can't control**: light × glasses, all 4 combinations (one sitting each, ~40 min)
 
@@ -68,7 +74,7 @@ Distance was dropped from the noise (2026-12-10): I always sit at the same place
 ## Results
 (after the sittings)
 
-First look, smoke test 2026-12-10 (no protocol, first 10 s health row only): run 8 (eye 28, face 8, ÷3, manual) came up in 13 s with face 5.7 fps, eye 22.4 fps, CPU 277% of one core, RSS 178 MB. The start-up seconds are included, so this isn't a result, but ÷3 with 28 eye fps may be over budget.
+First look, smoke test 2026-12-10 (no protocol, first 10 s health row only), with the earlier exposure levels: run 8 (eye 28, face 8, ÷3, manual 20 ms) came up in 13 s with face 5.7 fps, eye 22.4 fps, CPU 277% of one core, RSS 178 MB. The start-up seconds are included, so this isn't a result, but ÷3 with 28 eye fps may be over budget.
 
 ## Decision
 (step 21)
