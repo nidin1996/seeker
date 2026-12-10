@@ -7,7 +7,7 @@ other thresholds without re-recording, and metrics.py can see *why* a detector f
 
 Tables (in the same SQLite file as sessions/events):
   signals(ts, session_id, detector, name, value, latency_ms)   one row per value per frame
-  health(ts, session_id, fps_face, fps_eye, dropped, rss_mb, cpu_pct, temp_c)   every 10 s
+  health(ts, session_id, fps_face, fps_eye, dropped, rss_mb, cpu_pct, temp_c, config_hash)   every 10 s
 
 Rows are written only while a face is present (no face = nothing to measure).
 
@@ -27,6 +27,7 @@ Run:
 """
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -61,7 +62,8 @@ CREATE TABLE IF NOT EXISTS health (
     dropped     INTEGER,              -- camera frames overwritten unread since last row
     rss_mb      REAL,
     cpu_pct     REAL,                 -- % of one core, since last row
-    temp_c      REAL                  -- NULL where the machine has no thermal sensor
+    temp_c      REAL,                 -- NULL where the machine has no thermal sensor
+    config_hash TEXT                  -- effective config (incl. --set overrides) of this run
 );
 CREATE INDEX IF NOT EXISTS health_by_ts ON health(ts);
 """
@@ -134,11 +136,18 @@ def _temp_c() -> float | None:
         return None
 
 
+def config_hash(cfg: dict) -> str:
+    """Short hash of the effective config, so health rows (and Taguchi runs) can be
+    matched to the settings they ran with. Key order doesn't matter."""
+    blob = json.dumps(cfg, sort_keys=True, default=str).encode()
+    return hashlib.sha256(blob).hexdigest()[:10]
+
+
 class SignalLogger:
     def __init__(self, db_path: str | Path, session_id=lambda: None, camera_stats=None,
                  flush_every: float = 5.0, health_every: float = 10.0,
                  retention_days: float = 14.0, max_buffer: int = 20_000,
-                 wall=time.time, mono=time.monotonic, summarizer=None):
+                 wall=time.time, mono=time.monotonic, summarizer=None, config_hash=None):
         p = Path(db_path)
         self.path = p if p.is_absolute() else PROJECT_ROOT / p
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +157,7 @@ class SignalLogger:
         self.retention_s = retention_days * 86400
         self.wall, self.mono = wall, mono
         self.summarizer = summarizer            # analytics.summaries.Summarizer or None
+        self.config_hash = config_hash          # written on every health row
 
         self._buf: deque = deque(maxlen=max_buffer)  # full deque drops the oldest row
         self._lock = threading.Lock()
@@ -163,6 +173,9 @@ class SignalLogger:
 
         with closing(self._connect()) as db, db:
             db.executescript(SCHEMA)
+            cols = {r[1] for r in db.execute("PRAGMA table_info(health)")}
+            if "config_hash" not in cols:       # databases from before step 18
+                db.execute("ALTER TABLE health ADD COLUMN config_hash TEXT")
         self.purge()
 
     def _connect(self) -> sqlite3.Connection:
@@ -233,10 +246,12 @@ class SignalLogger:
                "fps_eye": round((eye_frames - last_eye) / dt, 2) if eye_frames else None,
                "dropped": dropped - last_dropped,
                "rss_mb": round(self._proc.memory_info().rss / 1e6, 1),
-               "cpu_pct": round(self._proc.cpu_percent(None), 1), "temp_c": _temp_c()}
+               "cpu_pct": round(self._proc.cpu_percent(None), 1), "temp_c": _temp_c(),
+               "config_hash": self.config_hash}
         with closing(self._connect()) as db, db:
-            db.execute("INSERT INTO health VALUES (:ts, :session_id, :fps_face, :fps_eye, "
-                       ":dropped, :rss_mb, :cpu_pct, :temp_c)", row)
+            db.execute("INSERT INTO health (ts, session_id, fps_face, fps_eye, dropped, rss_mb, "
+                       "cpu_pct, temp_c, config_hash) VALUES (:ts, :session_id, :fps_face, "
+                       ":fps_eye, :dropped, :rss_mb, :cpu_pct, :temp_c, :config_hash)", row)
         self._last_health = (now, frames, eye_frames, dropped)
         return row
 
@@ -301,7 +316,8 @@ def from_config(cfg: dict, db_path, session_id, camera_stats) -> SignalLogger | 
     return SignalLogger(db_path, session_id=session_id, camera_stats=camera_stats,
                         flush_every=c.get("flush_every_s", 5), health_every=c.get("health_every_s", 10),
                         retention_days=c.get("retention_days", 14),
-                        max_buffer=c.get("max_buffer_rows", 20_000), summarizer=summarizer)
+                        max_buffer=c.get("max_buffer_rows", 20_000), summarizer=summarizer,
+                        config_hash=config_hash(cfg))
 
 
 # --- benchmark ----------------------------------------------------------------------

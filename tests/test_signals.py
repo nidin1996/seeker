@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from analytics.signals import SignalLogger, from_config
+from analytics.signals import SignalLogger, config_hash, from_config
 
 
 class Clock:
@@ -327,3 +327,29 @@ def test_perclos_logs_perclos_once_a_second_and_each_long_closure(tmp_path):
     log.flush()
     got = [(x["name"], x["value"]) for x in rows(log) if x["detector"] == "perclos"]
     assert got == [("perclos", 0.05), ("closure_ms", 1400.0), ("perclos", 0.08)]
+
+
+def test_health_rows_carry_the_config_hash(tmp_path):
+    log, clock, _ = make(tmp_path)
+    log.config_hash = config_hash({"pipeline": {"eye_fps": 28}})
+    clock.t = 110.0
+    log.write_health()
+    assert rows(log, "health")[0]["config_hash"] == log.config_hash
+
+
+def test_config_hash_ignores_key_order_and_sees_changes():
+    a = {"pipeline": {"fps": 10, "eye_fps": 15}, "camera": {"width": 1920}}
+    b = {"camera": {"width": 1920}, "pipeline": {"eye_fps": 15, "fps": 10}}
+    assert config_hash(a) == config_hash(b) and len(config_hash(a)) == 10
+    assert config_hash(a) != config_hash({**a, "pipeline": {"fps": 10, "eye_fps": 28}})
+
+
+def test_old_health_table_gets_the_config_hash_column(tmp_path):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as db:                # health table from before step 18
+        db.execute("CREATE TABLE health (ts REAL NOT NULL, session_id INTEGER, fps_face REAL, "
+                   "fps_eye REAL, dropped INTEGER, rss_mb REAL, cpu_pct REAL, temp_c REAL)")
+    SignalLogger(path)
+    with sqlite3.connect(path) as db:
+        cols = [r[1] for r in db.execute("PRAGMA table_info(health)")]
+    assert cols[-1] == "config_hash"
