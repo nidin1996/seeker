@@ -1,0 +1,68 @@
+# Pipeline study (Part C): Taguchi L9 × L4
+
+Lab report. Filled in as the study goes: question, setup and method now; results, decision and open issues after the sittings (step 21).
+
+## Question
+Which pipeline settings give reliable presence, head pose and **blinks** within the Pi's budget, at the **lowest CPU**, whatever the light, distance and glasses?
+
+## Setup
+- Raspberry Pi 4 (4 cores, 7.8 GB), UGREEN USB webcam `0c45:2283`, always captured at its maximum resolution: **1920x1080 MJPG, 30 fps** (~28.7 real), 2 driver buffers.
+- Detectors as chosen in Part B: YuNet presence, baseline head pose, Face Mesh EAR on a crop of the full 1080p frame (eye path), blink with learned k, PERCLOS (data only).
+
+## Method
+**Inner array L9(3⁴): what we can set** (`l9.yaml`)
+
+| run | A: eye fps | B: face fps | C: downsample → face path | D: exposure |
+|---|---|---|---|---|
+| 1 | 10 | 5 | ÷3 → 640x360 | auto + dynamic framerate |
+| 2 | 10 | 8 | ÷6 → 320x180 | auto |
+| 3 | 10 | 12 | ÷9 → 213x120 | manual 20 ms, gain 80 |
+| 4 | 15 | 5 | ÷6 | manual |
+| 5 | 15 | 8 | ÷9 | auto + dynamic |
+| 6 | 15 | 12 | ÷3 | auto |
+| 7 | 28 | 5 | ÷9 | auto |
+| 8 | 28 | 8 | ÷3 | manual |
+| 9 | 28 | 12 | ÷6 | auto + dynamic |
+
+- No ÷1 or ÷2: YuNet's cost grows with the pixel count (36.5 ms at 320x240), so 1920x1080 (~1 s per frame) and 960x540 (~250 ms) can't reach even 5 face fps. Blinks don't need them: the eye crop is always cut from the full 1080p frame.
+- ÷9 instead of ÷12: the face is ~520 px tall at 1080p and 60 cm, so ~58 px at ÷9 and ~39 px at 90 cm; ÷12 (~29 px at 90 cm) risks losing the face, which would also stop the eye path and muddle the effect of eye fps on blinks. ÷3/÷6/÷9 are also evenly spaced.
+- Exposure as V4L2 controls: auto = `auto_exposure 3`; dynamic framerate on/off; manual = `auto_exposure 1`, `exposure_time_absolute 200` (20 ms), `gain 80`. Controls outlive the tracker, so every run sets all of them, and the camera goes back to auto after a sitting.
+
+**Outer array L4(2³): what we can't control** (one sitting each, ~40 min)
+
+| sitting | light | distance | glasses |
+|---|---|---|---|
+| N1 | bright | 60 cm | off |
+| N2 | bright | 90 cm | on |
+| N3 | dim | 60 cm | on |
+| N4 | dim | 90 cm | off |
+
+**One run** = the `pipeline` protocol (`analytics/protocols/pipeline.yaml`, 3.7 min): blink normally 60 s, hold still 20 s, look left and right 10 s each, then 30 cued blinks 2–5 s apart.
+
+**Responses** (scored per run in step 20b): cued-blink recall (the blink ground truth) and precision; natural blink rate (over-counting guard, stable across N1–N4); dip separation S/N (tie-breaker); face detection rate; head-pose jitter; look_away F1; achieved fps per path and eye-frame gaps; CPU, RSS, temperature.
+
+**Decision rule** (CLAUDE.md): drop settings over budget (CPU > 200% of one core, RSS over cap, > 75 °C, swap); require detection ≥ 0.98 and blink recall ≥ 0.9; choose the lowest CPU. Then a general rule (face px, fps) for auto-calibration.
+
+## How to run a sitting
+1. Stop your tracker and any open session (`python -m tracker.sessions stop`): each run starts its own tracker and session.
+2. Set up the sitting's conditions (table above) and keep them for the whole sitting.
+3. `python -m analytics.studies.pipeline.taguchi run --sitting N1`
+   - The 9 runs come in a random order, drawn once per sitting (`orders.json`), so tiredness or changing daylight doesn't always hit the same settings.
+   - Before each run it waits for Enter, so you can rest between runs.
+   - The head-pose screen range is calibrated once, with the first run's tracker (`--no-calibrate` to skip).
+   - Ctrl+C stops the sitting; the same command resumes it (completed runs are skipped, an aborted run is redone).
+   - Each run adds a row to `results.csv` (session, config hash, median face height in full-frame px). The tracker's output goes to `data/taguchi_tracker.log`.
+4. `python -m analytics.studies.pipeline.taguchi status` shows the runs done per sitting.
+
+`results.csv` and `orders.json` are raw results and stay out of git; this README gets the summarised results.
+
+## Results
+(after the sittings)
+
+First look, smoke test 2026-12-10 (no protocol, first 10 s health row only): run 8 (eye 28, face 8, ÷3, manual) came up in 13 s with face 5.7 fps, eye 22.4 fps, CPU 277% of one core, RSS 178 MB. The start-up seconds are included, so this isn't a result, but ÷3 with 28 eye fps may be over budget.
+
+## Decision
+(step 21)
+
+## Open issues
+- `face_px_full` will show whether the face really is ~520 px at 1080p (the estimate assumes 1080p shows the same width as 640x480).
