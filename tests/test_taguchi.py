@@ -95,13 +95,14 @@ class Fakes:
         status = "aborted" if n == self.abort_at else "completed"
         return {"status": status, "session_id": self.session, "run_id": self.session}
 
-    def sitting(self, tmp_path, design, ask=lambda *_: None, ready=lambda *_: True):
+    def sitting(self, tmp_path, design, ask=lambda *_: None, ready=lambda *_: True, light=None, out=None):
         return Sitting("N1", design, self.db, results=tmp_path / "r.csv", orders=tmp_path / "o.json",
                        start=self.start, ready=ready, protocol=self.protocol,
                        stop=lambda p: self.log.append(("stop", p is not None)),
                        calibrate=lambda: self.log.append(("calibrate",)),
                        restore=lambda: self.log.append(("restore",)),
-                       chash=lambda sets: "h" + str(len(sets)), ask=ask, out=lambda *_: None,
+                       light=light, chash=lambda sets: "h" + str(len(sets)), ask=ask,
+                       out=out or (lambda *_: None),
                        rng=np.random.default_rng(5))
 
 
@@ -173,3 +174,19 @@ def test_cli_refuses_while_a_session_is_open(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("tracker.pipeline.load_config", lambda: {"store": {"path": str(store.path)}})
     assert taguchi.main(["run", "--sitting", "N1"]) == 1
     assert "still open" in capsys.readouterr().err
+
+
+def test_light_is_measured_before_each_run_recorded_and_a_mismatch_warned(tmp_path, design):
+    f, lines, levels = Fakes(tmp_path), [], iter([140.0] + [40.0] * 8)
+
+    def light():
+        f.log.append(("light",))
+        return {"level": next(levels), "clipped": 0.0}
+    d = dict(design, light_boundary=80)
+    f.sitting(tmp_path, d, light=light, out=lines.append).run()        # N1 expects bright light
+    kinds = [e[0] for e in f.log]
+    assert kinds.count("light") == 9 and kinds.index("light") < kinds.index("start")   # camera still free
+    saved = read_results(tmp_path / "r.csv")
+    assert [r["light_level"] for r in saved[:2]] == ["140.0", "40.0"]
+    warnings = [line for line in lines if line.startswith("WARNING")]
+    assert len(warnings) == 8 and "expects bright" in warnings[0]       # the dim runs, not the first

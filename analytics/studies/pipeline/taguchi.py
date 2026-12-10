@@ -3,6 +3,7 @@
 One sitting = one noise condition of the outer array (N1-N4: light x glasses),
 in which all 9 runs of the inner L9 array are done in a random order. Each run:
 
+  0. measure the room's light (analytics.image_quality, ~3 s, while the camera is free)
   1. start the tracker with the run's settings (`python -m tracker.main --set ...`)
   2. wait until its health rows carry the run's config hash (it's up, with these settings)
   3. run the `pipeline` protocol (~4 min: natural blinks, still, look left/right, 30 cued blinks)
@@ -43,7 +44,7 @@ RESULTS = HERE / "results.csv"
 ORDERS = HERE / "orders.json"
 TRACKER_LOG = PROJECT_ROOT / "data" / "taguchi_tracker.log"
 COLUMNS = ["sitting", "position", "run", "A", "B", "C", "D", "status", "session_id",
-           "protocol_run_id", "config_hash", "started", "ended", "face_px_full"]
+           "protocol_run_id", "config_hash", "started", "ended", "face_px_full", "light_level"]
 READY_TIMEOUT_S = 90       # camera open + models + first health row (every 10 s)
 
 
@@ -183,8 +184,8 @@ def face_px_full(db_path, session_id: int, downsample: float) -> float | None:
 class Sitting:
     def __init__(self, sitting: str, design: dict, db_path, *, results=RESULTS, orders=ORDERS,
                  start=start_tracker, ready=None, protocol=None, stop=stop_tracker,
-                 calibrate=None, restore=None, chash=expected_hash, ask=input, out=print,
-                 wall=time.time, rng=None):
+                 calibrate=None, restore=None, light=None, chash=expected_hash, ask=input,
+                 out=print, wall=time.time, rng=None):
         if sitting not in design["noise"]:
             raise DesignError(f"unknown sitting {sitting!r}: one of {', '.join(design['noise'])}")
         self.sitting, self.d, self.db = sitting, design, db_path
@@ -192,7 +193,22 @@ class Sitting:
         self.start, self.stop, self.chash = start, stop, chash
         self.ready = ready or (lambda proc, h, since: wait_ready(db_path, proc, h, since))
         self.protocol, self.calibrate, self.restore = protocol, calibrate, restore
+        self.light = light              # () -> {"level", "clipped"}: the room's light, or None
         self.ask, self.out, self.wall, self.rng = ask, out, wall, rng
+
+    def _check_light(self, expected: str):
+        """Measure the room's light before a run; warn if it doesn't match the sitting."""
+        if self.light is None:
+            return None
+        from analytics.image_quality import classify
+        m = self.light()
+        cls = classify(m["level"], m["clipped"], self.d.get("light_boundary"))
+        note = f" = {cls}" if cls else " (no bright/dim boundary set yet)"
+        self.out(f"Light level {m['level']:.0f}{note}.")
+        if cls is not None and cls != expected:
+            self.out(f"WARNING: this sitting expects {expected} light, but the room measures {cls}. "
+                     "Change the light, or Ctrl+C and run the matching sitting.")
+        return m["level"]
 
     def run(self) -> list[dict]:
         order = sitting_order(self.sitting, self.orders, self.rng)
@@ -208,6 +224,7 @@ class Sitting:
                 labels = level_labels(self.d, run)
                 self.out(f"\n--- run {pos}/9 of the sitting = L9 run {run}: eye {labels['A']} fps, "
                          f"face {labels['B']} fps, downsample /{labels['C']}, exposure {labels['D']}")
+                level = self._check_light(cond["light"])    # before the prompt: you can still react
                 self.ask("Press Enter when you're ready (or Ctrl+C to stop)... ")
                 sets = set_args(self.d, run)
                 h, since = self.chash(sets), self.wall()
@@ -231,7 +248,8 @@ class Sitting:
                        "protocol_run_id": res["run_id"], "config_hash": h,
                        "started": round(started, 1), "ended": round(self.wall(), 1),
                        "face_px_full": face_px_full(self.db, res["session_id"],
-                                                    run_settings(self.d, run)["C"])}
+                                                    run_settings(self.d, run)["C"]),
+                       "light_level": level}
                 append_result(row, self.results)
                 rows.append(row)
                 self.out(f"Run {run}: {res['status']}, session {res['session_id']}, "
@@ -259,6 +277,7 @@ def status(design: dict, results=RESULTS) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from analytics.image_quality import measure
     from analytics.protocol import Runner, load_protocol, tracker_running
     from tracker.capture import camera_settings, set_controls
     from tracker.detectors.headpose import calibrate, calibrated_methods
@@ -289,7 +308,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Session {open_s['id']} ({open_s['topic']}) is still open. Stop it first: "
               "python -m tracker.sessions stop", file=sys.stderr)
         return 1
-    device = camera_settings(cfg)["device"]
+    cam = camera_settings(cfg)
+    device = cam["device"]
     proto = load_protocol("pipeline")
     sitting = Sitting(
         args.sitting, design, store.path,
@@ -297,7 +317,8 @@ def main(argv: list[str] | None = None) -> int:
         calibrate=None if args.no_calibrate else lambda: calibrate(
             store.path, methods=tuple(calibrated_methods(
                 cfg.get("detectors", {}).get("headpose", {}).get("method", "baseline")))),
-        restore=lambda: set_controls(device, design["restore_controls"]))
+        restore=lambda: set_controls(device, design["restore_controls"]),
+        light=lambda: measure(device, cam["controls"]))
     try:
         rows = sitting.run()
     except (ValueError, RuntimeError) as e:          # incl. a calibration that failed
