@@ -320,7 +320,8 @@ def read_angles(db_path, t0: float, t1: float, suffix: str = "") -> list[tuple[f
 
 def calibrate(db_path, out=print, wall=None, sleep=None, beep=None,
               hold_s: float = 2.5, skip_s: float = 0.8, margin: float = 5.0,
-              methods: tuple = ("baseline",), session_id: int | None = None) -> dict:
+              methods: tuple = ("baseline",), session_id: int | None = None,
+              speak=lambda text: None) -> dict:
     """Ask the user to look at each screen corner for hold_s seconds and save the range
     in the database (screen_calibrations); the tracker loads it at the next session start.
 
@@ -344,6 +345,7 @@ def calibrate(db_path, out=print, wall=None, sleep=None, beep=None,
                                f"(python -m tracker.main) with headpose method "
                                f"{'both' if both else m}, and are you in view?")
     out("Look at each corner of your screen when asked; turn your head, not just your eyes.")
+    speak("Calibration. Turn your head to each corner.")
     for i in (3, 2, 1):
         out(f"  starting in {i}...")
         sleep(1)
@@ -351,11 +353,13 @@ def calibrate(db_path, out=print, wall=None, sleep=None, beep=None,
     for name in CORNERS:
         beep()
         out(f"  -> look at the {name.upper()} corner")
+        speak(name.replace("-", " "))
         t0 = wall()
         sleep(hold_s)
         windows[name] = (t0 + skip_s, wall())
     beep()
     out("  done, reading the angles...")
+    speak("Done")
     deadline = wall() + 8                            # signals are flushed every 5 s
     end = windows[CORNERS[-1]][1]
     while not all(read_angles(db_path, end - 0.3, end + 5, suffix(m)) for m in methods) \
@@ -385,7 +389,8 @@ def main(argv=None) -> int:
     db = PROJECT_ROOT / cfg.get("store", {}).get("path", "data/seeker.db")
     method = cfg.get("detectors", {}).get("headpose", {}).get("method", "baseline")
     try:
-        screens = calibrate(db, methods=tuple(calibrated_methods(method)))
+        from analytics.protocol import speak
+        screens = calibrate(db, methods=tuple(calibrated_methods(method)), speak=speak)
     except (RuntimeError, ValueError) as e:
         print(f"Calibration failed: {e}", file=sys.stderr)
         return 1

@@ -350,3 +350,16 @@ def test_detector_away_uses_its_own_methods_range():
                            screen={"yaw": [-30, 30], "pitch": [-30, 30]},           # baseline: 25 inside
                            screen_full={"yaw": [-20, 20], "pitch": [-30, 30]})      # full: 25 outside
     assert det.process(SMALL, 0.0, ctx)["away"] is True
+
+
+def test_calibration_speaks_each_corner(tmp_path):
+    clock = {"t": 1000.0}
+    targets = [(-15, -8), (14, -7), (13, 9), (-16, 10)]
+    samples = [(990 + i / 10, 0.0, 0.0) for i in range(100)]
+    for k, (y, p) in enumerate(targets):
+        samples += [(1003 + 2.5 * k + i / 10, y, p) for i in range(25)]
+    _signals_db(tmp_path / "s.db", samples)
+    said = []
+    calibrate(tmp_path / "s.db", out=lambda *_: None, wall=lambda: clock["t"],
+              sleep=lambda s: clock.__setitem__("t", clock["t"] + s), beep=lambda: None, speak=said.append)
+    assert said[1:] == ["top left", "top right", "bottom right", "bottom left", "Done"]
