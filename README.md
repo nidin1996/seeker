@@ -26,9 +26,18 @@ source .seeker/bin/activate
 pip install -r requirements.txt
 bash scripts/get_models.sh             # model files, pinned and checked
 python -m tracker.main --stats         # tracker + debug stream on http://localhost:8000/stream
+python -m tracker.detectors.headpose calibrate  # screen range: needed for every new camera setup
 python -m tracker.sessions start work  # ... and later: python -m tracker.sessions stop
 pytest -q
 ```
+
+### Head-pose calibration: for every new camera setup
+look_away compares your head angles with the range of your screen, measured from the camera. Run the calibration (about 15 s: look at each screen corner, turning your head) with the tracker running, **whenever the camera setup changes**:
+- a new camera, or another machine;
+- the camera or your chair moved;
+- new capture settings (size, fps, exposure).
+
+It isn't needed every day: on 2026-12-10 a new calibration differed from the one of 2026-12-01 by only ~3°, about what two calibrations in a row differ by. The range is saved in the database; the tracker uses it from the next session start.
 
 ## More
 - [analytics/README.md](analytics/README.md): measurements and decisions (lab notes)
