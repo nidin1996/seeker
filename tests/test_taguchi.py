@@ -1,0 +1,172 @@
+"""Tests for analytics/studies/pipeline/taguchi.py: the real l9.yaml, temporary results and
+order files, and fakes for the tracker, protocol, calibration and camera. No camera, no images."""
+
+import itertools
+import sqlite3
+
+import numpy as np
+import pytest
+import yaml
+
+from analytics.studies.pipeline.taguchi import (DesignError, Sitting, done_runs, load_design,
+                                                read_results, run_settings, set_args,
+                                                sitting_order, status)
+from tracker.main import apply_overrides
+
+
+@pytest.fixture
+def design():
+    return load_design()
+
+
+def test_l9_is_orthogonal(design):
+    array = design["array"]
+    for col in range(4):
+        assert sorted(row[col] for row in array) == [1, 1, 1, 2, 2, 2, 3, 3, 3]
+    for a, b in itertools.combinations(range(4), 2):                   # every pair of levels once
+        assert sorted((row[a], row[b]) for row in array) == sorted(itertools.product((1, 2, 3), repeat=2))
+
+
+def test_design_levels_match_the_plan(design):
+    assert design["fixed"] == {"camera.width": 1920, "camera.height": 1080,
+                               "camera.fourcc": "MJPG", "camera.fps": 30}
+    f = design["factors"]
+    assert f["A"]["levels"] == [10, 15, 28] and f["B"]["levels"] == [5, 8, 12]
+    assert f["C"]["levels"] == [3, 6, 9]
+    assert [lv["auto_exposure"] for lv in f["D"]["levels"]] == [3, 3, 1]
+    assert set(design["noise"]) == {"N1", "N2", "N3", "N4"}
+    assert design["noise"]["N3"] == {"light": "dim", "distance_cm": 60, "glasses": "on"}
+    assert run_settings(design, 8)["A"] == 28 and run_settings(design, 8)["C"] == 3
+
+
+def test_unbalanced_array_is_refused(tmp_path, design):
+    bad = dict(design, array=[[1, 1, 1, 1]] * 9)
+    p = tmp_path / "bad.yaml"
+    p.write_text(yaml.safe_dump(bad))
+    with pytest.raises(DesignError):
+        load_design(p)
+
+
+def test_set_args_reach_the_config_with_controls_in_order(design):
+    base = {"camera": {"width": 640, "height": 480, "fourcc": "YUYV", "fps": 30,
+                       "controls": {"auto_exposure": 3, "exposure_dynamic_framerate": 0, "gain": 0}},
+            "pipeline": {"fps": 10, "eye_fps": 15, "downsample": 2}}
+    cfg = apply_overrides(base, set_args(design, 8))                   # eye 28, face 8, /3, manual
+    assert (cfg["camera"]["width"], cfg["camera"]["height"], cfg["camera"]["fourcc"]) == (1920, 1080, "MJPG")
+    assert cfg["pipeline"] == {"fps": 8, "eye_fps": 28, "downsample": 3}
+    assert list(cfg["camera"]["controls"].items()) == [                # auto_exposure first: manual
+        ("auto_exposure", 1), ("exposure_dynamic_framerate", 0),       # exposure_time is refused
+        ("exposure_time_absolute", 200), ("gain", 80)]                 # while auto is still on
+    cfg1 = apply_overrides(base, set_args(design, 1))                  # auto + dynamic: no leftovers
+    assert cfg1["camera"]["controls"] == {"auto_exposure": 3, "exposure_dynamic_framerate": 1, "gain": 0}
+
+
+def test_order_is_random_and_saved(tmp_path):
+    orders = tmp_path / "orders.json"
+    o1 = sitting_order("N1", orders, np.random.default_rng(1))
+    assert sorted(o1) == list(range(1, 10)) and o1 != list(range(1, 10))
+    assert sitting_order("N1", orders, np.random.default_rng(99)) == o1   # saved: same on resume
+    assert sitting_order("N2", orders, np.random.default_rng(2)) != o1    # each sitting its own
+
+
+class Fakes:
+    """Fake tracker/protocol/camera. The protocol 'completes' a session per run."""
+    def __init__(self, tmp_path, abort_at=None):
+        self.log, self.session, self.abort_at = [], 100, abort_at
+        self.db = tmp_path / "s.db"
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS signals (ts REAL, session_id INTEGER, detector TEXT, name TEXT, "
+                       "value REAL, latency_ms REAL)")
+
+    def start(self, sets):
+        self.log.append(("start", tuple(sets)))
+        return object()
+
+    def protocol(self):
+        self.session += 1
+        n = sum(1 for e in self.log if e[0] == "protocol") + 1
+        self.log.append(("protocol", self.session))
+        with sqlite3.connect(self.db) as db:
+            db.executemany("INSERT INTO signals VALUES (0, ?, 'presence', 'face_h_px', ?, 1)",
+                           [(self.session, v) for v in (80, 90, 100)])
+        status = "aborted" if n == self.abort_at else "completed"
+        return {"status": status, "session_id": self.session, "run_id": self.session}
+
+    def sitting(self, tmp_path, design, ask=lambda *_: None, ready=lambda *_: True):
+        return Sitting("N1", design, self.db, results=tmp_path / "r.csv", orders=tmp_path / "o.json",
+                       start=self.start, ready=ready, protocol=self.protocol,
+                       stop=lambda p: self.log.append(("stop", p is not None)),
+                       calibrate=lambda: self.log.append(("calibrate",)),
+                       restore=lambda: self.log.append(("restore",)),
+                       chash=lambda sets: "h" + str(len(sets)), ask=ask, out=lambda *_: None,
+                       rng=np.random.default_rng(5))
+
+
+def test_full_sitting_runs_all_nine_in_order_with_one_calibration(tmp_path, design):
+    f = Fakes(tmp_path)
+    rows = f.sitting(tmp_path, design).run()
+    order = sitting_order("N1", tmp_path / "o.json")
+    assert [r["run"] for r in rows] == order
+    assert [e[0] for e in f.log].count("calibrate") == 1                # once per sitting ...
+    assert f.log.index(("calibrate",)) < [e[0] for e in f.log].index("protocol")   # ... before run 1
+    assert f.log[-1] == ("restore",)                                     # camera back to auto
+    starts = [e[1] for e in f.log if e[0] == "start"]
+    assert starts[0] == tuple(set_args(design, order[0]))
+    saved = read_results(tmp_path / "r.csv")
+    assert len(saved) == 9 and done_runs("N1", tmp_path / "r.csv") == set(range(1, 10))
+    assert saved[0]["face_px_full"] == str(90.0 * run_settings(design, order[0])["C"])  # median x downsample
+
+
+def test_aborted_protocol_stops_the_sitting_and_resume_skips_done_runs(tmp_path, design):
+    f = Fakes(tmp_path, abort_at=3)
+    rows = f.sitting(tmp_path, design).run()
+    assert [r["status"] for r in rows] == ["completed", "completed", "aborted"]
+    assert f.log[-1] == ("restore",)
+    assert len(done_runs("N1", tmp_path / "r.csv")) == 2
+    f2 = Fakes(tmp_path)
+    rows2 = f2.sitting(tmp_path, design).run()
+    order = sitting_order("N1", tmp_path / "o.json")
+    assert [r["run"] for r in rows2] == order[2:]                        # the aborted run is redone
+    assert "N1: 9/9" in status(design, tmp_path / "r.csv")
+
+
+def test_ctrl_c_at_the_prompt_stops_tracker_and_restores_camera(tmp_path, design):
+    f = Fakes(tmp_path)
+    calls = {"n": 0}
+
+    def ask(*_):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise KeyboardInterrupt
+    rows = f.sitting(tmp_path, design, ask=ask).run()
+    assert len(rows) == 1 and f.log[-1] == ("restore",)
+
+
+def test_tracker_that_does_not_come_up_is_an_error_and_restores(tmp_path, design):
+    f = Fakes(tmp_path)
+    with pytest.raises(RuntimeError, match="didn't come up"):
+        f.sitting(tmp_path, design, ready=lambda *_: False).run()
+    assert ("stop", True) in f.log and f.log[-1] == ("restore",)
+    assert read_results(tmp_path / "r.csv") == []
+
+
+def test_unknown_sitting_is_refused(tmp_path, design):
+    with pytest.raises(DesignError):
+        Sitting("N5", design, tmp_path / "s.db")
+
+
+def test_config_starts_the_camera_on_auto_exposure():
+    from tracker.pipeline import load_config
+    controls = load_config()["camera"]["controls"]
+    assert list(controls)[0] == "auto_exposure" and controls["auto_exposure"] == 3
+    assert controls["exposure_dynamic_framerate"] == 0 and controls["gain"] == 0
+
+
+def test_cli_refuses_while_a_session_is_open(tmp_path, monkeypatch, capsys):
+    from analytics.studies.pipeline import taguchi
+    from tracker.store import Store
+    store = Store(tmp_path / "s.db")
+    store.start_session("work")
+    monkeypatch.setattr("tracker.pipeline.load_config", lambda: {"store": {"path": str(store.path)}})
+    assert taguchi.main(["run", "--sitting", "N1"]) == 1
+    assert "still open" in capsys.readouterr().err
