@@ -1,9 +1,9 @@
-# Pipeline study (Part C): Taguchi L9 × L4
+# Pipeline study (Part C): Taguchi L9 × light × glasses
 
 Lab report. Filled in as the study goes: question, setup and method now; results, decision and open issues after the sittings (step 21).
 
 ## Question
-Which pipeline settings give reliable presence, head pose and **blinks** within the Pi's budget, at the **lowest CPU**, whatever the light, distance and glasses?
+Which pipeline settings give reliable presence, head pose and **blinks** within the Pi's budget, at the **lowest CPU**, whatever the light and glasses?
 
 ## Setup
 - Raspberry Pi 4 (4 cores, 7.8 GB), UGREEN USB webcam `0c45:2283`, always captured at its maximum resolution: **1920x1080 MJPG, 30 fps** (~28.7 real), 2 driver buffers.
@@ -25,17 +25,19 @@ Which pipeline settings give reliable presence, head pose and **blinks** within 
 | 9 | 28 | 12 | ÷6 | auto + dynamic |
 
 - No ÷1 or ÷2: YuNet's cost grows with the pixel count (36.5 ms at 320x240), so 1920x1080 (~1 s per frame) and 960x540 (~250 ms) can't reach even 5 face fps. Blinks don't need them: the eye crop is always cut from the full 1080p frame.
-- ÷9 instead of ÷12: the face is ~520 px tall at 1080p and 60 cm, so ~58 px at ÷9 and ~39 px at 90 cm; ÷12 (~29 px at 90 cm) risks losing the face, which would also stop the eye path and muddle the effect of eye fps on blinks. ÷3/÷6/÷9 are also evenly spaced.
+- ÷9 instead of ÷12: the face is ~520 px tall at 1080p at my desk, so ~58 px at ÷9 (~39 px if I sat at 90 cm); ÷12 (~43 px, ~29 at 90 cm) risks losing the face, which would also stop the eye path and muddle the effect of eye fps on blinks. ÷3/÷6/÷9 are also evenly spaced.
 - Exposure as V4L2 controls: auto = `auto_exposure 3`; dynamic framerate on/off; manual = `auto_exposure 1`, `exposure_time_absolute 200` (20 ms), `gain 80`. Controls outlive the tracker, so every run sets all of them, and the camera goes back to auto after a sitting.
 
-**Outer array L4(2³): what we can't control** (one sitting each, ~40 min)
+**Outer array: what we can't control**: light × glasses, all 4 combinations (one sitting each, ~40 min)
 
-| sitting | light | distance | glasses |
-|---|---|---|---|
-| N1 | bright | 60 cm | off |
-| N2 | bright | 90 cm | on |
-| N3 | dim | 60 cm | on |
-| N4 | dim | 90 cm | off |
+| sitting | light | glasses |
+|---|---|---|
+| N1 | bright | off |
+| N2 | bright | on |
+| N3 | dim | on |
+| N4 | dim | off |
+
+Distance was dropped from the noise (2026-12-10): I always sit at the same place. Each run records the face height in pixels, so the distance is in the data. With two noise factors, 4 sittings cover every combination (a full 2×2, not a fraction), so a light × glasses interaction is visible too.
 
 **One run** = the `pipeline` protocol (`analytics/protocols/pipeline.yaml`, 3.7 min): blink normally 60 s, hold still 20 s, look left and right 10 s each, then 30 cued blinks 2–5 s apart.
 
