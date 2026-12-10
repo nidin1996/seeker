@@ -1,9 +1,23 @@
 # Seeker tracker settings (Raspberry Pi). Thresholds and detectors are added step by step.
 
+camera:
+  # Capture settings (tracker/capture.py). Part C (Taguchi study) will choose these per
+  # machine + camera; until then today's mode. The camera must give exactly this size.
+  device: /dev/video0
+  width: 640
+  height: 480
+  fps: 30
+  fourcc: YUYV          # YUYV: no decoding. MJPG is needed above 640x480 (~22 ms/frame at 1080p)
+  buffers: 2            # driver buffers. 1 halved the frame rate (a frame arriving during a
+                        # read was lost); 2 gives the full 28.7 fps for <= 1 frame of delay
+  controls:             # V4L2 controls, set in this order with v4l2-ctl at start
+    # On (the default), auto-exposure drops the frame rate in room light: 16.7 fps with
+    # 60 ms gaps, so short blinks fell between frames. Off: 28.7 fps (2026-12-09).
+    exposure_dynamic_framerate: 0
+
 pipeline:
   fps: 10       # how often to process the latest frame (CLAUDE.md budget: 5-10 fps)
-  width: 320    # processing size: frames are downscaled from 640x480 before any model
-  height: 240
+  downsample: 2 # face path size = capture size / 2 (640x480 -> 320x240) before any model
   # OpenCV worker threads (resize, colour conversion, YuNet). Measured on the Pi 4 at 10 fps:
   #   1 thread : 36.5 ms/detection, 37.5% of one core   <- optimum: fits the 100 ms budget, least CPU
   #   2 threads: 33.1 ms,           61.3%
@@ -11,8 +25,8 @@ pipeline:
   # Raise it only if a detector no longer fits 1000/fps ms. Details: analytics/README.md
   opencv_threads: 1
   # Fast eye path (own thread): EAR for blinks, which last 100-400 ms and need >= 15 fps.
-  # The camera delivers ~16.6 fps in YUYV 640x480 (auto-exposure lowers its frame rate in
-  # dim light), so 15 is the most this camera gives today. Part C measures the real limits.
+  # With exposure_dynamic_framerate off the camera gives ~28.7 fps, so 15 now gets evenly
+  # spaced frames; the Part C study tunes the rate.
   eye_fps: 15
 
 stream:
