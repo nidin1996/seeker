@@ -33,7 +33,9 @@ def test_design_levels_match_the_plan(design):
     f = design["factors"]
     assert f["A"]["levels"] == [10, 15, 28] and f["B"]["levels"] == [5, 8, 12]
     assert f["C"]["levels"] == [3, 6, 9]
-    assert [lv["auto_exposure"] for lv in f["D"]["levels"]] == [3, 3, 1]
+    assert f["D"]["labels"] == ["sharp 10 ms", "auto", "blurred 30 ms"]
+    assert [lv.get("exposure_time_absolute") for lv in f["D"]["levels"]] == [100, None, 300]
+    assert all(lv["exposure_dynamic_framerate"] == 0 for lv in f["D"]["levels"])   # full fps in all
     assert set(design["noise"]) == {"N1", "N2", "N3", "N4"}
     noise = design["noise"]                                             # light x glasses, all 4
     assert noise["N3"] == {"light": "dim", "glasses": "on"}
@@ -54,14 +56,14 @@ def test_set_args_reach_the_config_with_controls_in_order(design):
     base = {"camera": {"width": 640, "height": 480, "fourcc": "YUYV", "fps": 30,
                        "controls": {"auto_exposure": 3, "exposure_dynamic_framerate": 0, "gain": 0}},
             "pipeline": {"fps": 10, "eye_fps": 15, "downsample": 2}}
-    cfg = apply_overrides(base, set_args(design, 8))                   # eye 28, face 8, /3, manual
+    cfg = apply_overrides(base, set_args(design, 8))                   # eye 28, face 8, /3, blurred
     assert (cfg["camera"]["width"], cfg["camera"]["height"], cfg["camera"]["fourcc"]) == (1920, 1080, "MJPG")
     assert cfg["pipeline"] == {"fps": 8, "eye_fps": 28, "downsample": 3}
     assert list(cfg["camera"]["controls"].items()) == [                # auto_exposure first: manual
         ("auto_exposure", 1), ("exposure_dynamic_framerate", 0),       # exposure_time is refused
-        ("exposure_time_absolute", 200), ("gain", 80)]                 # while auto is still on
-    cfg1 = apply_overrides(base, set_args(design, 1))                  # auto + dynamic: no leftovers
-    assert cfg1["camera"]["controls"] == {"auto_exposure": 3, "exposure_dynamic_framerate": 1, "gain": 0}
+        ("exposure_time_absolute", 300), ("gain", 0)]                  # while auto is still on
+    cfg2 = apply_overrides(base, set_args(design, 2))                  # auto: no leftover exposure time
+    assert cfg2["camera"]["controls"] == {"auto_exposure": 3, "exposure_dynamic_framerate": 0, "gain": 0}
 
 
 def test_order_is_random_and_saved(tmp_path):

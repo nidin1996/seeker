@@ -25,11 +25,15 @@ factors:
   D:
     name: exposure
     key: camera.controls               # the whole mapping, set in this order (auto_exposure first:
-    labels: [auto + dynamic, auto, manual 20 ms]   # exposure_time is refused while auto is on)
+                                       # exposure_time is refused while auto is on)
+    # Sharpness vs noise for a fast-moving eyelid. All three keep the full ~28.7 fps: auto +
+    # dynamic framerate was dropped (2026-12-10) because it falls to 16.7 fps in my room's light,
+    # so a run asking 28 eye fps couldn't get them and eye fps and exposure would be tangled.
+    labels: [sharp 10 ms, auto, blurred 30 ms]
     levels:
-      - {auto_exposure: 3, exposure_dynamic_framerate: 1, gain: 0}
+      - {auto_exposure: 1, exposure_dynamic_framerate: 0, exposure_time_absolute: 100, gain: 100}
       - {auto_exposure: 3, exposure_dynamic_framerate: 0, gain: 0}
-      - {auto_exposure: 1, exposure_dynamic_framerate: 0, exposure_time_absolute: 200, gain: 80}
+      - {auto_exposure: 1, exposure_dynamic_framerate: 0, exposure_time_absolute: 300, gain: 0}
 
 # Standard L9 orthogonal array: every level 3 times per column, every pair of levels of two
 # columns exactly once. Row i = run i+1; numbers are level indices (1-3) of A, B, C, D.
