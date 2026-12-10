@@ -351,3 +351,38 @@ def test_unknown_section_exits_with_a_usage_error(monkeypatch):
     with pytest.raises(SystemExit) as e:
         main(["--set", "pipline.fps=5"])
     assert e.value.code == 2
+
+
+# --- step 19b-1: screen range from the database, reloaded at session start ------------
+def test_newest_calibration_overrides_config_and_reloads_at_session_start(tmp_path):
+    from tracker.detectors.headpose import save_screen
+    cfg = {**CFG, "detectors": {"headpose": {"enabled": True, "screen": {"yaw": [-30, 30], "pitch": [-20, 20]}}}}
+    clock = FakeClock()
+    store = Store(tmp_path / "t.db")
+    save_screen(store.path, {"yaw": [-10.0, 10.0], "pitch": [-5.0, 5.0]}, "baseline", ts=1.0)
+    tr = Tracker(cfg, store=store, detectors=[], wall=clock.wall, mono=clock.mono, log=lambda *_: None)
+    assert tr.screen == {"yaw": [-10.0, 10.0], "pitch": [-5.0, 5.0]}      # database beats config.yaml
+    assert tr.look_away is not None
+    # the camera moved: a new calibration, then a new session -> the tracker picks it up
+    save_screen(store.path, {"yaw": [0.0, 25.0], "pitch": [-5.0, 5.0]}, "baseline", ts=2.0)
+    assert tr.screen["yaw"] == [-10.0, 10.0]                               # not before the session
+    store.start_session("work", ts=clock.wall())
+    clock.mono_now = 5.0
+    tr.session_id()
+    assert tr.screen["yaw"] == [0.0, 25.0]
+
+
+def test_without_a_stored_calibration_config_range_is_used(tmp_path):
+    cfg = {**CFG, "detectors": {"headpose": {"enabled": True, "screen": {"yaw": [-30, 30], "pitch": [-20, 20]}}}}
+    tr = Tracker(cfg, store=Store(tmp_path / "t.db"), detectors=[], log=lambda *_: None)
+    assert tr.screen == {"yaw": [-30, 30], "pitch": [-20, 20]} and tr.look_away is not None
+
+
+def test_reload_updates_the_headpose_detectors_away_flag(tmp_path):
+    from tracker.detectors.headpose import HeadPoseDetector, save_screen
+    cfg = {**CFG, "detectors": {"headpose": {"enabled": True}}}
+    store = Store(tmp_path / "t.db")
+    hp = HeadPoseDetector()
+    save_screen(store.path, {"yaw": [-10.0, 10.0], "pitch": [-5.0, 5.0]}, "baseline", ts=1.0)
+    Tracker(cfg, store=store, detectors=[hp], log=lambda *_: None)
+    assert hp.screen == {"yaw": [-10.0, 10.0], "pitch": [-5.0, 5.0]}

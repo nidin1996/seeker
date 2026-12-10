@@ -21,7 +21,7 @@ import yaml
 
 from analytics import signals as signals_mod
 from tracker.capture import Camera, cpu_temp_c
-from tracker.detectors.headpose import outside_screen, screen_for
+from tracker.detectors.headpose import latest_screen, outside_screen, screen_for
 from tracker.events import Event, look_away_debouncer, presence_debouncer
 from tracker.pipeline import (EyePath, Pipeline, apply_opencv_threads, load_config, load_detectors,
                               processing_size, split_detectors)
@@ -51,10 +51,11 @@ class Tracker:
         events_method = hp.get("method", "baseline")
         if events_method == "both":
             events_method = hp.get("events_from", "baseline")
-        # Each method has its own calibrated range (screen / screen_full).
-        self.screen = screen_for(hp, events_method) if hp.get("enabled") else None
-        self.look_away = look_away_debouncer(self.cfg.get("events", {}).get("look_away")) \
-            if self.screen else None
+        # Each method has its own calibrated range (screen / screen_full). The newest
+        # calibration in the database wins; config.yaml is only the fallback before the first.
+        self._hp_enabled, self._events_method = bool(hp.get("enabled")), events_method
+        self.screen = screen_for(hp, events_method) if self._hp_enabled else None
+        self.look_away = None
         self._open_away = None           # (event id, monotonic start) of an unfinished look_away
         self.camera = self.pipeline = self.eye_path = None
         self.signals = None              # analytics.signals.SignalLogger when enabled
@@ -64,6 +65,10 @@ class Tracker:
         self._session_id = None
         self._session_checked = float("-inf")
         self._lock = threading.Lock()
+        if self.store is not None:
+            self._load_screen()
+        elif self.screen:
+            self.look_away = look_away_debouncer(self.cfg.get("events", {}).get("look_away"))
 
     # --- lifecycle -----------------------------------------------------------
     def start(self) -> "Tracker":
@@ -76,6 +81,7 @@ class Tracker:
             # without leaving the camera running.
             apply_opencv_threads(pcfg.get("opencv_threads"))
             self._detectors = load_detectors(self.cfg.get("detectors"), size)
+        self._load_screen()                  # newest calibration, also into the headpose detector
         self.camera = self.camera_factory().start()
         # Raw per-frame numbers + health (numbers only). handle_result runs first, so the
         # logger sees the session id it just refreshed.
@@ -129,9 +135,28 @@ class Tracker:
             if new_id is not None and new_id != self._session_id:
                 self._snapshot(s)
                 self._reset_eye_baseline()
+                self._load_screen()          # a calibration made just before this session
             self._session_id = new_id
             self._session_checked = now
         return self._session_id
+
+    def _load_screen(self) -> None:
+        """Use the newest screen range from the database (the camera isn't fixed, so it is
+        calibrated before sessions). Without one, config.yaml's range stays. look_away is
+        off until there is a range."""
+        if not self._hp_enabled:
+            return
+        stored = latest_screen(self.store.path, self._events_method)
+        if stored is not None:
+            screen = {"yaw": stored["yaw"], "pitch": stored["pitch"]}
+            if screen != self.screen:
+                self.log(f"screen range from calibration: yaw {screen['yaw']}, pitch {screen['pitch']}")
+            self.screen = screen
+        if self.screen and self.look_away is None:
+            self.look_away = look_away_debouncer(self.cfg.get("events", {}).get("look_away"))
+        for d in self._detectors or ():
+            if getattr(d, "name", None) == "headpose":
+                d.screen = self.screen       # its `away` flag (perclos skips those frames)
 
     def _reset_eye_baseline(self) -> None:
         """Each session calibrates its own open-eye EAR (first 120 s of face time):
