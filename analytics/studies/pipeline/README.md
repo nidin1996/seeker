@@ -64,6 +64,7 @@ Distance was dropped from the noise (2026-12-10): I always sit at the same place
 3. `python -m analytics.studies.pipeline.taguchi run --sitting N1`
    - The 9 runs come in a random order, drawn once per sitting (`orders.json`), so tiredness or changing daylight doesn't always hit the same settings.
    - Before each run it waits for Enter, so you can rest between runs.
+   - **Spoken cues** (espeak-ng on the Pi's headphone output, if installed): the light reading or a warning, "Run 3 of 9. Press Enter when ready", the calibration corners, each protocol step ("Blink normally", "Hold still", "Turn left", "Back", ...). So a sitting without glasses can be followed by ear. The 30 cued blinks stay beeps: a spoken word is too long for their timing.
    - The head-pose screen range is calibrated once, with the first run's tracker (`--no-calibrate` to skip).
    - Ctrl+C stops the sitting; the same command resumes it (completed runs are skipped, an aborted run is redone).
    - Each run adds a row to `results.csv` (session, config hash, median face height in full-frame px, light level). The tracker's output goes to `data/taguchi_tracker.log`.
