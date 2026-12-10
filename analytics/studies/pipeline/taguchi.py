@@ -185,7 +185,7 @@ class Sitting:
     def __init__(self, sitting: str, design: dict, db_path, *, results=RESULTS, orders=ORDERS,
                  start=start_tracker, ready=None, protocol=None, stop=stop_tracker,
                  calibrate=None, restore=None, light=None, chash=expected_hash, ask=input,
-                 out=print, wall=time.time, rng=None):
+                 out=print, wall=time.time, rng=None, speak=lambda text: None):
         if sitting not in design["noise"]:
             raise DesignError(f"unknown sitting {sitting!r}: one of {', '.join(design['noise'])}")
         self.sitting, self.d, self.db = sitting, design, db_path
@@ -195,6 +195,7 @@ class Sitting:
         self.protocol, self.calibrate, self.restore = protocol, calibrate, restore
         self.light = light              # () -> {"level", "clipped"}: the room's light, or None
         self.ask, self.out, self.wall, self.rng = ask, out, wall, rng
+        self.speak = speak              # spoken cues (espeak) for a sitting without glasses
 
     def _check_light(self, expected: str):
         """Measure the room's light before a run; warn if it doesn't match the sitting."""
@@ -208,6 +209,9 @@ class Sitting:
         if cls is not None and cls != expected:
             self.out(f"WARNING: this sitting expects {expected} light, but the room measures {cls}. "
                      "Change the light, or Ctrl+C and run the matching sitting.")
+            self.speak(f"Warning. The room is {cls}. This sitting needs {expected} light.")
+        else:
+            self.speak(f"Light {cls}" if cls else "Light measured")
         return m["level"]
 
     def run(self) -> list[dict]:
@@ -225,6 +229,7 @@ class Sitting:
                 self.out(f"\n--- run {pos}/9 of the sitting = L9 run {run}: eye {labels['A']} fps, "
                          f"face {labels['B']} fps, downsample /{labels['C']}, exposure {labels['D']}")
                 level = self._check_light(cond["light"])    # before the prompt: you can still react
+                self.speak(f"Run {pos} of 9. Press Enter when ready.")
                 self.ask("Press Enter when you're ready (or Ctrl+C to stop)... ")
                 sets = set_args(self.d, run)
                 h, since = self.chash(sets), self.wall()
@@ -254,11 +259,13 @@ class Sitting:
                 rows.append(row)
                 self.out(f"Run {run}: {res['status']}, session {res['session_id']}, "
                          f"median face height {row['face_px_full']} px (full frame).")
+                self.speak(f"Run {pos} done.")
                 if res["status"] != "completed":         # Ctrl+C inside the protocol
                     self.out("Sitting stopped. Run the same command again to continue.")
                     break
             else:
                 self.out(f"\nSitting {self.sitting} complete.")
+                self.speak("Sitting complete. Thank you.")
         except KeyboardInterrupt:
             self.out("\nSitting stopped. Run the same command again to continue.")
         finally:
@@ -278,7 +285,7 @@ def status(design: dict, results=RESULTS) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     from analytics.image_quality import measure
-    from analytics.protocol import Runner, load_protocol, tracker_running
+    from analytics.protocol import Runner, load_protocol, speak, tracker_running
     from tracker.capture import camera_settings, set_controls
     from tracker.detectors.headpose import calibrate, calibrated_methods
     from tracker.pipeline import load_config
@@ -313,12 +320,12 @@ def main(argv: list[str] | None = None) -> int:
     proto = load_protocol("pipeline")
     sitting = Sitting(
         args.sitting, design, store.path,
-        protocol=lambda: Runner(proto, store).run(),
+        protocol=lambda: Runner(proto, store, speak_fn=speak).run(),
         calibrate=None if args.no_calibrate else lambda: calibrate(
             store.path, methods=tuple(calibrated_methods(
-                cfg.get("detectors", {}).get("headpose", {}).get("method", "baseline")))),
+                cfg.get("detectors", {}).get("headpose", {}).get("method", "baseline"))), speak=speak),
         restore=lambda: set_controls(device, design["restore_controls"]),
-        light=lambda: measure(device, cam["controls"]))
+        light=lambda: measure(device, cam["controls"]), speak=speak)
     try:
         rows = sitting.run()
     except (ValueError, RuntimeError) as e:          # incl. a calibration that failed

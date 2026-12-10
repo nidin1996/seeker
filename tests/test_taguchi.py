@@ -97,14 +97,15 @@ class Fakes:
         status = "aborted" if n == self.abort_at else "completed"
         return {"status": status, "session_id": self.session, "run_id": self.session}
 
-    def sitting(self, tmp_path, design, ask=lambda *_: None, ready=lambda *_: True, light=None, out=None):
+    def sitting(self, tmp_path, design, ask=lambda *_: None, ready=lambda *_: True, light=None, out=None,
+                speak=lambda text: None):
         return Sitting("N1", design, self.db, results=tmp_path / "r.csv", orders=tmp_path / "o.json",
                        start=self.start, ready=ready, protocol=self.protocol,
                        stop=lambda p: self.log.append(("stop", p is not None)),
                        calibrate=lambda: self.log.append(("calibrate",)),
                        restore=lambda: self.log.append(("restore",)),
                        light=light, chash=lambda sets: "h" + str(len(sets)), ask=ask,
-                       out=out or (lambda *_: None),
+                       out=out or (lambda *_: None), speak=speak,
                        rng=np.random.default_rng(5))
 
 
@@ -192,3 +193,12 @@ def test_light_is_measured_before_each_run_recorded_and_a_mismatch_warned(tmp_pa
     assert [r["light_level"] for r in saved[:2]] == ["140.0", "40.0"]
     warnings = [line for line in lines if line.startswith("WARNING")]
     assert len(warnings) == 8 and "expects bright" in warnings[0]       # the dim runs, not the first
+
+
+def test_sitting_speaks_light_warning_and_run_prompts(tmp_path, design):
+    f, said, levels = Fakes(tmp_path), [], iter([40.0] + [60.0] * 8)
+    d = dict(design, light_boundary=50)
+    f.sitting(tmp_path, d, light=lambda: {"level": next(levels), "clipped": 0.0}, speak=said.append).run()
+    assert said[0].startswith("Warning. The room is dim")               # N1 expects bright
+    assert said[1] == "Run 1 of 9. Press Enter when ready."
+    assert "Light bright" in said and said[-1] == "Sitting complete. Thank you."
