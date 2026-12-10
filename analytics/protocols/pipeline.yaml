@@ -1,0 +1,24 @@
+# Pipeline protocol: one run of the Taguchi pipeline study (Part C), ~4 min.
+# Every run restarts the tracker with other settings (tracker.main --set ...), so each run
+# carries everything the study scores:
+#   1. natural blinking 60 s: warm-up, so blink.py learns k (needs ~20 troughs) before the
+#      cued blinks, and the natural blink rate for the over-counting guard (it must stay
+#      stable across the noise conditions)
+#   2. holding still 20 s: head-pose jitter
+#   3. look left / right 10 s each: look_away F1
+#   4. 30 cued blinks at random 2-5 s gaps: cued-blink recall, the blink ground truth
+# The face is on screen throughout (face detection rate); dip separation comes from the
+# EAR of the whole run. grace_s 0.8 is the reaction time to a beep (as in blink.yaml);
+# look_away's +-3 s tolerance covers the turn.
+name: pipeline
+description: Blink normally, hold still, look left and right, then blink once at each of 30 beeps.
+prepare_s: 10
+grace_s: 0.8
+steps:
+  - {say: "Look at the screen and blink normally",                   label: normal_blinks, duration_s: 60}
+  - {say: "Look at the screen and hold COMPLETELY STILL",            label: still,         duration_s: 20}
+  - {say: "Turn your head to the LEFT, away from the screen",        label: look_away,     duration_s: 10}
+  - {say: "Back to the screen",                                      label: present,       duration_s: 10}
+  - {say: "Turn your head to the RIGHT, away from the screen",       label: look_away,     duration_s: 10}
+  - {say: "Back to the screen",                                      label: present,       duration_s: 10}
+  - {say: "Blink ONCE at each beep. Keep your eyes open between beeps.", label: present, beeps: 30, gap_s: [2, 5], beep_label: blink}

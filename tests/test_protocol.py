@@ -330,3 +330,14 @@ def test_perclos_yaml_loads():
     assert [round(c.end - c.start) for c in cues if c.label == "look_down"] == [3, 3, 3]
     assert p.steps[2].duration_s == 30 and p.steps[3].duration_s == 60
     assert 4 * 60 < p.total_s < 7 * 60
+
+
+def test_pipeline_yaml_loads():
+    p = load_protocol("pipeline")
+    assert p.name == "pipeline" and p.grace_s == 0.8                # blink reaction time
+    assert [s.label for s in p.steps] == ["normal_blinks", "still", "look_away", "present",
+                                          "look_away", "present", "present"]
+    assert p.steps[0].duration_s == 60 and p.steps[1].duration_s == 20   # warm-up first
+    beeps = p.steps[-1]
+    assert beeps.beep_label == "blink" and len(beeps.beep_offsets) == 30  # the ground truth
+    assert 3.5 * 60 < p.total_s < 5 * 60                            # ~4 min per Taguchi run
