@@ -575,7 +575,18 @@ The eye path asked for 15 fps but got frames 60 ms and 105–118 ms apart (38% o
 - `analytics.metrics` scores look_away, jitter and blinks from the labels, so `python -m analytics.report <session_id>` works on a single run. The study's runner (step 20) adds the detection rate, the blink-rate guard and dip separation.
 
 ## Screen range in the database (Part C, step 19b-1, 2026-12-10)
-The camera isn't fixed, and the head-pose screen range only holds for the camera position it was calibrated at. On 2026-12-10 the straight-ahead yaw was +6.6° (median) against −4…+2.5° on 1–8 December, and 14.4% of head-pose frames were past the right edge of the 2026-12-01 range (0–4.3% before): the camera had moved.
+The camera isn't fixed, and the head-pose screen range only holds for the camera position it was calibrated at.
+
+**Old vs new range (2026-12-10).** A fresh calibration (15:28) gave yaw −15.3…15.9°, pitch 1.4…21.5°, against −18.4…17.0° and 1.1…22.1° on 2026-12-01: the camera had hardly moved, and the new range is ~3° narrower on one side. An earlier hint of a ~7° shift (today's yaw median +6.6°, 14.4% of frames past the right edge) came from only a few minutes of data that included the calibration's own head turns; it was not a camera move. Replaying the logged angles through the look_away rule:
+
+| data | frames | off screen, old → new | look_aways, old → new | seconds away, old → new |
+|---|---|---|---|---|
+| 1–8 Dec, work (no protocol) | 79,948 | 10.6% → 12.9% | 30 → 41 | 364 → 467 |
+| 10 Dec, work (no protocol) | 3,413 | 21.8% → 22.2% | 3 → 3 | 73 → 73 |
+| 10 Dec, session 16 (pipeline protocol) | 2,389 | 7.9% → 8.0% | 2 → 2 (2 expected) | 19 → 19 |
+
+- With the camera where it was, 3° moves look_away counts by about a third in ordinary work (30 → 41), with no labels to say which is right. The protocol's big 10 s turns are scored the same either way.
+- The corner medians show the top corners were reached mostly by nodding (yaw +1.7° and +2.5°) and the bottom ones by turning (+10.9°, −10.3°), so the yaw edges come from the bottom corners. How carefully the head turns sets the range to within a few degrees: **calibration itself varies by ~3°**.
 - `python -m tracker.detectors.headpose calibrate` now saves to a `screen_calibrations` table (time, session, method, yaw/pitch range, corner medians), kept forever as a history of where the camera was. config.yaml's `screen:` / `screen_full:` are only the fallback before the first stored calibration; the file no longer changes on every calibration.
 - The tracker loads the newest range at start and again when a session starts, so calibrate → start the session works without a restart. The headpose detector's `away` flag gets the same range.
 - Next (19b-2): calibration runs by default before `tracker.sessions start` and before every protocol, including each Taguchi run.
