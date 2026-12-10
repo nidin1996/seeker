@@ -11,9 +11,13 @@ camera:
   buffers: 2            # driver buffers. 1 halved the frame rate (a frame arriving during a
                         # read was lost); 2 gives the full 28.7 fps for <= 1 frame of delay
   controls:             # V4L2 controls, set in this order with v4l2-ctl at start
+    # Set explicitly: controls outlive the process, so a Taguchi run with manual exposure
+    # would otherwise leave the camera on manual for the next start.
+    auto_exposure: 3    # 3 = auto (aperture priority), 1 = manual
     # On (the default), auto-exposure drops the frame rate in room light: 16.7 fps with
     # 60 ms gaps, so short blinks fell between frames. Off: 28.7 fps (2026-12-09).
     exposure_dynamic_framerate: 0
+    gain: 0             # the camera's default
 
 pipeline:
   fps: 10       # how often to process the latest frame (CLAUDE.md budget: 5-10 fps)
