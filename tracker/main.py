@@ -7,13 +7,17 @@ thing. So /stream and the stored events always come from the same camera.
 Run:
   python -m tracker.main            # tracker + API on api.host:api.port from config.yaml
   python -m tracker.main --stats    # also print fps / RSS / CPU / temperature every 10 s
+  python -m tracker.main --set pipeline.eye_fps=28 --set camera.controls.auto_exposure=1
+                                    # override config.yaml for this run only (never written)
 """
 
 import argparse
+import copy
 import threading
 import time
 
 import psutil
+import yaml
 
 from analytics import signals as signals_mod
 from tracker.capture import Camera, cpu_temp_c
@@ -248,17 +252,51 @@ def stats_loop(get_tracker, stop: threading.Event, interval: float = 10.0) -> No
         last_frames, last_dropped, last_t = s["frames"], s["dropped"], now
 
 
+def apply_overrides(cfg: dict, sets: list[str]) -> dict:
+    """A copy of cfg with each "dotted.key=value" applied. Values are parsed as YAML
+    (28 -> int, true -> bool, [1, 2] -> list). The top-level section must already exist
+    in config.yaml, so a typo like `pipline.fps=5` fails instead of doing nothing.
+    config.yaml itself is never written: overrides last for this run only."""
+    out = copy.deepcopy(cfg)
+    for item in sets:
+        key, sep, raw = item.partition("=")
+        parts = key.strip().split(".")
+        if not sep or not all(parts):
+            raise ValueError(f"--set needs dotted.key=value, got {item!r}")
+        if parts[0] not in out:
+            raise ValueError(f"--set {key}: no section {parts[0]!r} in config.yaml")
+        node = out
+        for p in parts[:-1]:
+            if not isinstance(node.setdefault(p, {}), dict):
+                raise ValueError(f"--set {key}: {p!r} is a value, not a section")
+            node = node[p]
+        node[parts[-1]] = yaml.safe_load(raw)
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
-    from tracker.api import app  # its start-up runs the Tracker
+    from tracker.api import create_app  # its start-up runs the Tracker
 
-    cfg = load_config().get("api", {})
+    full = load_config()
+    cfg = full.get("api", {})
     parser = argparse.ArgumentParser(description="Seeker tracker + API (frames stay in RAM).")
     parser.add_argument("--stats", action="store_true", help="print fps/RSS/CPU/temp every 10 s")
     parser.add_argument("--host", default=cfg.get("host", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=cfg.get("port", 8000))
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                        help="override a config.yaml value for this run, e.g. pipeline.eye_fps=28 "
+                             "(repeatable; the file is not changed)")
     args = parser.parse_args(argv)
+    try:
+        run_cfg = apply_overrides(full, args.set)
+    except ValueError as e:
+        parser.error(str(e))
+    if args.set:
+        print(f"[config] overrides: {' '.join(args.set)}  (hash {signals_mod.config_hash(run_cfg)})",
+              flush=True)
+    app = create_app(tracker_factory=lambda: Tracker(cfg=run_cfg))
 
     stop = threading.Event()
     if args.stats:

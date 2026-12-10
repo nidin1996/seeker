@@ -292,3 +292,62 @@ def test_perclos_results_write_no_event(tmp_path):
     tr.handle_eye_result({"ts": 4.0, "results": {"perclos": {"ok": True, "perclos": 0.4,
                                                             "closure": {"ts": 2.9, "duration_ms": 1067}}}})
     assert len(store.events(sid)) == before
+
+
+# --- step 18: --set overrides (config.yaml for this run only) -------------------------
+from tracker.main import apply_overrides  # noqa: E402
+
+BASE = {"pipeline": {"fps": 10, "eye_fps": 15}, "camera": {"controls": {"exposure_dynamic_framerate": 0}}}
+
+
+def test_overrides_set_nested_keys_with_yaml_types():
+    out = apply_overrides(BASE, ["pipeline.eye_fps=28", "camera.controls.auto_exposure=1",
+                                 "pipeline.downsample=2.5", "camera.fourcc=MJPG", "pipeline.debug=true"])
+    assert out["pipeline"] == {"fps": 10, "eye_fps": 28, "downsample": 2.5, "debug": True}
+    assert out["camera"]["controls"] == {"exposure_dynamic_framerate": 0, "auto_exposure": 1}
+    assert out["camera"]["fourcc"] == "MJPG"
+    assert BASE["pipeline"]["eye_fps"] == 15            # the original dict is untouched
+
+
+@pytest.mark.parametrize("bad", ["pipline.fps=5",          # typo in the section: refused
+                                 "pipeline.fps",           # no '='
+                                 "pipeline..fps=5",        # empty key part
+                                 "pipeline.fps.x=5"])      # fps is a value, not a section
+def test_bad_overrides_are_refused(bad):
+    with pytest.raises(ValueError):
+        apply_overrides(BASE, [bad])
+
+
+def test_set_never_writes_config_yaml(monkeypatch):
+    from tracker import api
+    from tracker.pipeline import CONFIG_PATH
+    before = CONFIG_PATH.read_bytes()
+    seen = {}
+
+    class FakeServer:
+        def __init__(self, config):
+            seen["app"] = config.app
+
+        def run(self):
+            seen["cfg"] = seen["app"].state.factory().cfg
+
+    def fake_create_app(tracker_factory):
+        app = type("A", (), {})()
+        app.state = type("S", (), {"factory": staticmethod(tracker_factory)})()
+        return app
+
+    import uvicorn
+    monkeypatch.setattr(api, "create_app", fake_create_app)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(uvicorn, "Config", lambda app, **kw: type("C", (), {"app": app})())
+    from tracker.main import main
+    main(["--set", "pipeline.eye_fps=28"])
+    assert seen["cfg"]["pipeline"]["eye_fps"] == 28    # the Tracker gets the override ...
+    assert CONFIG_PATH.read_bytes() == before          # ... and config.yaml is unchanged
+
+
+def test_unknown_section_exits_with_a_usage_error(monkeypatch):
+    from tracker.main import main
+    with pytest.raises(SystemExit) as e:
+        main(["--set", "pipline.fps=5"])
+    assert e.value.code == 2
