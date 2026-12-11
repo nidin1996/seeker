@@ -339,8 +339,10 @@ def test_pipeline_yaml_loads():
                                           "look_away", "present", "present"]
     assert p.steps[0].duration_s == 60 and p.steps[1].duration_s == 20   # warm-up first
     beeps = p.steps[-1]
-    assert beeps.beep_label == "blink" and len(beeps.beep_offsets) == 30  # the ground truth
-    assert 3.5 * 60 < p.total_s < 5 * 60                            # ~4 min per Taguchi run
+    assert beeps.beep_label == "blink" and len(beeps.beep_offsets) == 25  # the ground truth
+    assert beeps.duration_s < 105                                   # 26 gaps of at most 4 s
+    assert "eyes open" not in beeps.say                             # no holding blinks back
+    assert 3 * 60 < p.total_s < 4 * 60                              # ~3.5 min per Taguchi run
 
 
 # --- speech (espeak) ------------------------------------------------------------------------
