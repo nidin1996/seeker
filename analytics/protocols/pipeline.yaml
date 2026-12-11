@@ -1,9 +1,11 @@
 # Pipeline protocol: one run of the Taguchi pipeline study (Part C), ~4 min.
 # Every run restarts the tracker with other settings (tracker.main --set ...), so each run
 # carries everything the study scores:
-#   1. natural blinking 60 s: warm-up, so blink.py learns k (needs ~20 troughs) before the
-#      cued blinks, and the natural blink rate for the over-counting guard (it must stay
-#      stable across the noise conditions)
+#   1. natural blinking 50 s: about as many blinks as the 25 cued ones (~31/min in this part
+#      at 15 eye fps in the N1 pilot, so 25 blinks take ~50 s). Fixed time, not "until 25
+#      blinks": the setting under test must not decide how long its own test lasts. Also the
+#      warm-up (blink.py learns k from ~20 troughs) and the natural blink rate for the
+#      over-counting guard (it must stay stable across the noise conditions)
 #   2. holding still 20 s: head-pose jitter
 #   3. look left / right 10 s each: look_away F1
 #   4. 25 cued blinks at random 2-4 s gaps: cued-blink recall, the blink ground truth.
@@ -16,11 +18,11 @@
 # look_away's +-3 s tolerance covers the turn. `speak`: the short cue espeak says aloud (glasses
 # off); the 30 cued blinks stay beeps only, a spoken word is too long for their timing.
 name: pipeline
-description: Blink normally, hold still, look left and right, then blink once at each of 25 beeps.
+description: Blink normally (50 s), hold still, look left and right, then blink once at each of 25 beeps.
 prepare_s: 10
 grace_s: 0.8
 steps:
-  - {say: "Look at the screen and blink normally",                   label: normal_blinks, duration_s: 60, speak: "Blink normally"}
+  - {say: "Look at the screen and blink normally",                   label: normal_blinks, duration_s: 50, speak: "Blink normally"}
   - {say: "Look at the screen and hold COMPLETELY STILL",            label: still,         duration_s: 20, speak: "Hold still"}
   - {say: "Turn your head to the LEFT, away from the screen",        label: look_away,     duration_s: 10, speak: "Turn left"}
   - {say: "Back to the screen",                                      label: present,       duration_s: 10, speak: "Back"}

@@ -337,12 +337,13 @@ def test_pipeline_yaml_loads():
     assert p.name == "pipeline" and p.grace_s == 0.8                # blink reaction time
     assert [s.label for s in p.steps] == ["normal_blinks", "still", "look_away", "present",
                                           "look_away", "present", "present"]
-    assert p.steps[0].duration_s == 60 and p.steps[1].duration_s == 20   # warm-up first
+    assert p.steps[0].duration_s == 50 and p.steps[1].duration_s == 20   # warm-up first: ~25
+                                                                    # natural blinks, as many as cued
     beeps = p.steps[-1]
     assert beeps.beep_label == "blink" and len(beeps.beep_offsets) == 25  # the ground truth
     assert beeps.duration_s < 105                                   # 26 gaps of at most 4 s
     assert "eyes open" not in beeps.say                             # no holding blinks back
-    assert 3 * 60 < p.total_s < 4 * 60                              # ~3.5 min per Taguchi run
+    assert 2.5 * 60 < p.total_s < 3.5 * 60                          # ~3.1 min per Taguchi run
 
 
 # --- speech (espeak) ------------------------------------------------------------------------
