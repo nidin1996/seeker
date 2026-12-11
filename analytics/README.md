@@ -561,11 +561,11 @@ The eye path asked for 15 fps but got frames 60 ms and 105–118 ms apart (38% o
 **Now (config.yaml `camera:`):** 640x480 YUYV, 2 buffers, dynamic framerate off, face path ÷2 = 320x240. A 70 s tracker run gave eye frames at a median of 69 ms (p95 73 ms), no gaps over 100 ms, CPU 91% of one core, RSS 129 MB. The capture size, `downsample`, rates and exposure are chosen by the Taguchi study (L9 × L4).
 
 ## Pipeline protocol: one Taguchi run (Part C, step 19, 2026-12-10)
-`analytics/protocols/pipeline.yaml`, 3.2 min plus 10 s to get ready (version 2, 2026-12-11; version 1 was 3.7 min with 30 cued blinks). Every run of the study restarts the tracker with other settings (`tracker.main --set ...`), so one run has to carry everything the study scores:
+`analytics/protocols/pipeline.yaml`, 3.1 min plus 10 s to get ready (version 2, 2026-12-11; version 1 was 3.7 min with 60 s of natural blinking and 30 cued blinks). Every run of the study restarts the tracker with other settings (`tracker.main --set ...`), so one run has to carry everything the study scores:
 
 | part | label | s | response |
 |---|---|---|---|
-| blink normally | `normal_blinks` | 60 | warm-up (blink.py learns k from ~20 troughs before the cued blinks) and the natural blink rate for the over-counting guard |
+| blink normally | `normal_blinks` | 50 (~25 blinks, as many as cued) | warm-up (blink.py learns k from ~20 troughs before the cued blinks) and the natural blink rate for the over-counting guard |
 | hold still | `still` | 20 | head-pose jitter |
 | look left, back, right, back | `look_away` / `present` | 10 each | look_away F1 |
 | blink once at each of 25 beeps, 2–4 s apart, otherwise blink as you like | `blink` (instant) | ~78 (< 105) | cued-blink recall, the blink ground truth |
