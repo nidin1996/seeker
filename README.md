@@ -1,12 +1,10 @@
 <p align="center">
-  <img src="seeker.svg" alt="Seeker" width="80%">
+  <img src="seeker.svg" alt="Seeker" width="75%">
 </p>
 
-# Seeker
+A head position and blink rate monitor for cognitive analysis while working constantly on screen. It is a self-insight tool that can be extended to understand human cognition in a world where screens are a big part of work life. The idea stems from my own observation that my head tilts to a certain angle and the blink rate changes rapidly depending on what's going on in my mind. 
 
-An attention tracker for my attention self-insight. A webcam on a Raspberry Pi 4 notices when I'm at the desk, when I look away, how often I blink and when I get tired. It shows the patterns across days so I can build habits that work for me. This can be used to expand the behavior pattern. The end goal of the project would be understand the head turns and blink rate when I am sitting at the desk. This can be extended into a project of behviorial science.
-
-It is a self-insight tool, **not a diagnosis**.
+A webcam on a Raspberry Pi 4 detects when I'm at the desk, when I look away, how often I blink, and the head's yaw, pitch, and roll. This can be used to expand the behavior pattern analysis. This can be extended into a behavioral science project. A brief overview of the project.
 
 - **Everything stays on the device:** frames live only in memory and are never saved. Only numbers are stored, in a local SQLite file.
 - **Any webcam:** settings come from a measured profile per machine and camera, not hard-coded values.
@@ -16,8 +14,8 @@ It is a self-insight tool, **not a diagnosis**.
 | Part | Goal | Status |
 |---|---|---|
 | A. Foundations | capture pipeline, presence, events, store, sessions | done |
-| B. Detectors | head pose, eyes and blinks, drowsiness, scored against ground truth | in progress |
-| C. Pipeline study | best resolution and fps per webcam + machine; auto-profile | |
+| B. Detectors | head pose, eyes and blinks | done |
+| C. Pipeline study | Analyzing the pipeline study for accurate blink rate, head jitter, and CPU usage based on the configuration of the camera | in progress |
 | D. Daily use | focus and hyperfocus, patterns of blink rate and head movement, dashboard | |
 
 ## Quick start
