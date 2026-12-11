@@ -52,5 +52,5 @@ data/
 CLAUDE.md
 
 # Pipeline study raw results (summarised in analytics/studies/pipeline/README.md)
-analytics/studies/pipeline/results.csv
-analytics/studies/pipeline/orders.json
+analytics/studies/pipeline/results*.csv
+analytics/studies/pipeline/orders*.json
