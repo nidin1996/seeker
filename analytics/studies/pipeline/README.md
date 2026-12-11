@@ -3,7 +3,7 @@
 Lab report. Filled in as the study goes: question, setup and method now; results, decision and open issues after the sittings (step 21).
 
 ## Question
-Which pipeline settings give reliable presence, head pose and **blinks** within the Pi's budget, at the **lowest CPU**, whatever the light and glasses?
+Which pipeline settings give reliable presence, head pose and **blinks** (cued-blink recall ≥ 0.9) on the Pi, whatever the light and glasses? Among those, the most reliable blinks; CPU is the price, accepted when it buys recall and justified when it does.
 
 ## Setup
 - Raspberry Pi 4 (4 cores, 7.8 GB), UGREEN USB webcam `0c45:2283`, always captured at its maximum resolution: **1920x1080 MJPG, 30 fps** (~28.7 real), 2 driver buffers.
@@ -49,14 +49,21 @@ Distance was dropped from the noise (2026-12-10): I always sit at the same place
 
 **Responses** (scored per run in step 20b): cued-blink recall (the blink ground truth) and precision; natural blink rate (over-counting guard, stable across N1–N4); dip separation S/N (tie-breaker); face detection rate; head-pose jitter; look_away F1; achieved fps per path and eye-frame gaps; CPU, RSS, temperature.
 
-**Decision rule** (CLAUDE.md): drop settings over budget (CPU > 200% of one core, RSS over cap, > 75 °C, swap); require detection ≥ 0.98 and blink recall ≥ 0.9; choose the lowest CPU. Then a general rule (face px, fps) for auto-calibration.
+**Decision rule** (CLAUDE.md; changed 2026-12-11 from "lowest CPU" to "best recall"):
+1. Hard limits only: RSS over cap, > 75 °C, swap, or a setting that can't reach its own fps (then it isn't measuring what it claims).
+2. Required: cued-blink recall ≥ 0.9 in **every** noise condition, face detection ≥ 0.98.
+3. Choose the highest recall over N1–N4 (Taguchi S/N, larger is better). Settings within noise of each other: the lower CPU. Still tied: dip separation.
+4. 200% of one core is a **soft budget**: a chosen setting above it is justified here (the recall it gains over the cheapest setting that passes).
+
+Then a general rule (face px, fps) for auto-calibration.
 
 ## Bright or dim? The light meter
 `python -m analytics.image_quality light` (tracker stopped, ~3 s) reads the room's light through the camera at a **fixed 30 ms exposure, gain 0**. On auto exposure the camera compensates for the light, so neither the picture nor the fps would tell a dim room from a bright one; at a fixed exposure the grey level follows the light (linear: 18.5 / 34.9 / 48.1 at 10 / 20 / 30 ms in lamp light, 2026-12-10).
 - Light level = mean grey level (0–255) of the centre of the frame (where the face is) over 30 frames, plus the share of clipped pixels. Three readings in a row: 18.2–19.4 at 10 ms.
 - bright / dim: by `light_boundary` in `l9.yaml`, set from one reading in each of my setups (no universal number: it depends on the room and the camera). Heavy clipping (> 20%) counts as bright.
 - **My setups (2026-12-10): bright 49, dim 33, boundary 41** (midway). Dim has about 2/3 of bright's light; readings repeat within ±1, so the two are clearly apart.
-- The runner measures it before every run (the camera is free then), records `light_level` in `results.csv`, and warns before the "press Enter" prompt if the room doesn't match the sitting.
+- The runner measures it before every run, **after Enter**, while I sit facing the screen and before the tracker takes the camera, and records `light_level` in `results.csv`. A reading that doesn't match the sitting is measured once more after 2 s; if it still doesn't match, it warns and asks before running.
+- Why after Enter (changed 2026-12-11): the meter reads the middle of the picture, which is my face when I'm seated. Measured during the break before Enter, it read 21 for one run of N1 (the others 79–105) and 9.7 once in the pilot. A camera fault was ruled out (the same sequence repeated read 79–93 from the first frame), and that run's face height and YuNet confidence were normal, so most likely I was standing or leaning in front of the camera.
 
 ## How to run a sitting
 1. Stop your tracker and any open session (`python -m tracker.sessions stop`): each run starts its own tracker and session.
@@ -64,9 +71,10 @@ Distance was dropped from the noise (2026-12-10): I always sit at the same place
 3. `python -m analytics.studies.pipeline.taguchi run --sitting N1`
    - The 9 runs come in a random order, drawn once per sitting (`orders.json`), so tiredness or changing daylight doesn't always hit the same settings.
    - Before each run it waits for Enter, so you can rest between runs.
-   - **Spoken cues** (espeak-ng on the Pi's headphone output, if installed): the light reading or a warning, "Run 3 of 9. Press Enter when ready", the calibration corners, each protocol step ("Blink normally", "Hold still", "Turn left", "Back", ...). So a sitting without glasses can be followed by ear. The 30 cued blinks stay beeps: a spoken word is too long for their timing.
+   - **Spoken cues** (espeak-ng on the Pi's headphone output, if installed): the light reading or a warning, "Run 3 of 9. Press Enter when ready", the calibration corners, each protocol step ("Blink normally", "Hold still", "Turn left", "Back", ...). So a sitting without glasses can be followed by ear. The 25 cued blinks stay beeps: a spoken word is too long for their timing.
    - The head-pose screen range is calibrated once, with the first run's tracker (`--no-calibrate` to skip).
    - Ctrl+C stops the sitting; the same command resumes it (completed runs are skipped, an aborted run is redone).
+   - `--redo RUN` does one completed L9 run of the sitting again (e.g. after a wrong light reading). The old row stays in `results.csv` with status `replaced` (left out of the analysis), marked only once the new run completes; `status` lists the redone runs.
    - Each run adds a row to `results.csv` (session, config hash, median face height in full-frame px, light level). The tracker's output goes to `data/taguchi_tracker.log`.
 4. `python -m analytics.studies.pipeline.taguchi status` shows the runs done per sitting.
 
@@ -88,6 +96,25 @@ Version 1 asked for 30 cued blinks 2–5 s apart **and eyes kept open between th
 - Candidate from the main effects (not an L9 run): eye 15, face 8, ÷9, blurred.
 
 First look, smoke test 2026-12-10 (no protocol, first 10 s health row only), with the earlier exposure levels: run 8 (eye 28, face 8, ÷3, manual 20 ms) came up in 13 s with face 5.7 fps, eye 22.4 fps, CPU 277% of one core, RSS 178 MB. The start-up seconds are included, so this isn't a result, but ÷3 with 28 eye fps may be over budget.
+
+### N1 with protocol version 2 (2026-12-11, sessions 27–35)
+Quick look before the step 20b scoring; one run per setting, trends only. Daylight: light levels 79–105 (yesterday's lamp-only bright: 49).
+
+| L9 run | eye fps | face fps | ÷ | exposure | light | cued recall | look_away F1 | CPU % |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 10 | 5 | 3 | sharp | 86 | 0.80 | 1.00 | 198 |
+| 2 | 10 | 8 | 6 | auto | 92 | 0.80 | 1.00 | 142 |
+| 3 | 10 | 12 | 9 | blurred | 79 | 1.00 | 1.00 | 151 |
+| 4 | 15 | 5 | 6 | blurred | 105 | 0.96 | 1.00 | 145 |
+| 5 | 15 | 8 | 9 | sharp | 21 | 0.40 | 1.00 | 150 |
+| 6 | 15 | 12 | 3 | auto | 97 | 1.00 | 1.00 | 242 |
+| 7 | 28 | 5 | 9 | auto | 90 | 0.32 | 1.00 | 177 |
+| 8 | 28 | 8 | 3 | blurred | 99 | 0.72 | 0.67 | 274 |
+| 9 | 28 | 12 | 6 | sharp | 101 | 0.92 | 1.00 | 237 |
+
+- Run 5's light reading (21) was probably me in front of the camera, not the room (see the light meter section). It is redone with `--redo 5`; the first try stays in `results.csv` as `replaced`.
+- The two low recalls (runs 5 and 7) share ÷9, but run 3 (÷9) reached 1.00: one sitting can't separate the factors.
+- Every setting detected 13–54 blinks in the ~80 s cued part beyond the 25 cues, far more than the extra blinks I count myself: step 20b looks at this as the over-counting guard.
 
 ## Decision
 (step 21)
