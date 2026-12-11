@@ -97,8 +97,9 @@ class Fakes:
         status = "aborted" if n == self.abort_at else "completed"
         return {"status": status, "session_id": self.session, "run_id": self.session}
 
-    def sitting(self, tmp_path, design, ask=lambda *_: None, ready=lambda *_: True, light=None, out=None,
+    def sitting(self, tmp_path, design, ask=None, ready=lambda *_: True, light=None, out=None,
                 speak=lambda text: None):
+        ask = ask or (lambda prompt="": self.log.append(("ask", prompt)))
         return Sitting("N1", design, self.db, results=tmp_path / "r.csv", orders=tmp_path / "o.json",
                        start=self.start, ready=ready, protocol=self.protocol,
                        stop=lambda p: self.log.append(("stop", p is not None)),
@@ -106,6 +107,7 @@ class Fakes:
                        restore=lambda: self.log.append(("restore",)),
                        light=light, chash=lambda sets: "h" + str(len(sets)), ask=ask,
                        out=out or (lambda *_: None), speak=speak,
+                       sleep=lambda s: self.log.append(("sleep", s)),
                        rng=np.random.default_rng(5))
 
 
@@ -179,26 +181,90 @@ def test_cli_refuses_while_a_session_is_open(tmp_path, monkeypatch, capsys):
     assert "still open" in capsys.readouterr().err
 
 
-def test_light_is_measured_before_each_run_recorded_and_a_mismatch_warned(tmp_path, design):
-    f, lines, levels = Fakes(tmp_path), [], iter([140.0] + [40.0] * 8)
+def test_light_is_measured_after_enter_and_before_the_tracker(tmp_path, design):
+    f = Fakes(tmp_path)
 
     def light():
         f.log.append(("light",))
-        return {"level": next(levels), "clipped": 0.0}
-    d = dict(design, light_boundary=80)
-    f.sitting(tmp_path, d, light=light, out=lines.append).run()        # N1 expects bright light
+        return {"level": 140.0, "clipped": 0.0}
+    f.sitting(tmp_path, dict(design, light_boundary=80), light=light).run()
     kinds = [e[0] for e in f.log]
-    assert kinds.count("light") == 9 and kinds.index("light") < kinds.index("start")   # camera still free
+    assert kinds.count("light") == 9 and "sleep" not in kinds           # all bright: one reading each
+    assert kinds.index("ask") < kinds.index("light") < kinds.index("start")   # seated, camera free
+    assert [r["light_level"] for r in read_results(tmp_path / "r.csv")] == ["140.0"] * 9
+
+
+def test_light_mismatch_is_measured_again_and_the_second_reading_saved(tmp_path, design):
+    f, lines = Fakes(tmp_path), []
+    levels = iter([20.0, 140.0] + [140.0] * 8)                          # a dark first reading
+    f.sitting(tmp_path, dict(design, light_boundary=80),
+              light=lambda: {"level": next(levels), "clipped": 0.0}, out=lines.append).run()
+    assert ("sleep", 2.0) in f.log and not any(x.startswith("WARNING") for x in lines)
+    assert [e[0] for e in f.log].count("ask") == 9                      # no extra question
+    assert read_results(tmp_path / "r.csv")[0]["light_level"] == "140.0"
+
+
+def test_persistent_light_mismatch_warns_and_asks_before_running(tmp_path, design):
+    f, lines, said = Fakes(tmp_path), [], []
+    levels = iter([40.0, 40.0] + [140.0] * 8)
+    f.sitting(tmp_path, dict(design, light_boundary=80), out=lines.append, speak=said.append,
+              light=lambda: {"level": next(levels), "clipped": 0.0}).run()   # N1 expects bright
+    warnings = [x for x in lines if x.startswith("WARNING")]
+    assert len(warnings) == 1 and "expects bright" in warnings[0]
+    asks = [e[1] for e in f.log if e[0] == "ask"]
+    assert len(asks) == 10 and "run anyway" in asks[1]                 # asked before run 1 starts
+    assert f.log.index(("ask", asks[1])) < [e[0] for e in f.log].index("start")
+    assert "Light reads dim. Sit still facing the screen." in said
+    assert any(x.startswith("Warning. The room is dim") for x in said)
+    assert read_results(tmp_path / "r.csv")[0]["light_level"] == "40.0"
+
+
+def test_ctrl_c_at_the_light_question_starts_no_tracker(tmp_path, design):
+    f = Fakes(tmp_path)
+
+    def ask(prompt=""):
+        if "anyway" in prompt:
+            raise KeyboardInterrupt
+    rows = f.sitting(tmp_path, dict(design, light_boundary=80), ask=ask,
+                     light=lambda: {"level": 10.0, "clipped": 0.0}).run()
+    assert rows == [] and "start" not in [e[0] for e in f.log] and f.log[-1] == ("restore",)
+
+
+def test_sitting_speaks_run_prompts(tmp_path, design):
+    f, said = Fakes(tmp_path), []
+    f.sitting(tmp_path, dict(design, light_boundary=50),
+              light=lambda: {"level": 60.0, "clipped": 0.0}, speak=said.append).run()
+    assert said[0] == "Run 1 of 9. Press Enter when ready." and said[1] == "Light bright"
+    assert said[-1] == "Sitting complete. Thank you."
+
+
+def test_redo_runs_only_that_run_and_replaces_the_old_row_after_it_completes(tmp_path, design):
+    f = Fakes(tmp_path)
+    f.sitting(tmp_path, design).run()                                   # the full sitting
+    f2 = Fakes(tmp_path)
+    f2.session = 200
+    rows = f2.sitting(tmp_path, design).run(redo=5)
+    assert [r["run"] for r in rows] == [5]
+    assert [e[1] for e in f2.log if e[0] == "start"] == [tuple(set_args(design, 5))]
     saved = read_results(tmp_path / "r.csv")
-    assert [r["light_level"] for r in saved[:2]] == ["140.0", "40.0"]
-    warnings = [line for line in lines if line.startswith("WARNING")]
-    assert len(warnings) == 8 and "expects bright" in warnings[0]       # the dim runs, not the first
+    run5 = [(r["status"], r["session_id"]) for r in saved if r["run"] == "5"]
+    assert run5 == [("replaced", run5[0][1]), ("completed", "201")]     # old kept, new counts
+    assert done_runs("N1", tmp_path / "r.csv") == set(range(1, 10))
+    assert "N1: 9/9 runs done" in status(design, tmp_path / "r.csv")
+    assert "redone [5]" in status(design, tmp_path / "r.csv")
 
 
-def test_sitting_speaks_light_warning_and_run_prompts(tmp_path, design):
-    f, said, levels = Fakes(tmp_path), [], iter([40.0] + [60.0] * 8)
-    d = dict(design, light_boundary=50)
-    f.sitting(tmp_path, d, light=lambda: {"level": next(levels), "clipped": 0.0}, speak=said.append).run()
-    assert said[0].startswith("Warning. The room is dim")               # N1 expects bright
-    assert said[1] == "Run 1 of 9. Press Enter when ready."
-    assert "Light bright" in said and said[-1] == "Sitting complete. Thank you."
+def test_aborted_redo_keeps_the_old_row(tmp_path, design):
+    f = Fakes(tmp_path)
+    f.sitting(tmp_path, design).run()
+    rows = Fakes(tmp_path, abort_at=1).sitting(tmp_path, design).run(redo=5)
+    assert rows[0]["status"] == "aborted"
+    saved = [r["status"] for r in read_results(tmp_path / "r.csv") if r["run"] == "5"]
+    assert saved == ["completed", "aborted"] and 5 in done_runs("N1", tmp_path / "r.csv")
+
+
+def test_redo_of_a_run_not_done_is_refused(tmp_path, design):
+    f = Fakes(tmp_path)
+    with pytest.raises(ValueError, match="nothing to redo"):
+        f.sitting(tmp_path, design).run(redo=5)
+    assert "start" not in [e[0] for e in f.log]

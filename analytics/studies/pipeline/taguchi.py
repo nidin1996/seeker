@@ -3,14 +3,16 @@
 One sitting = one noise condition of the outer array (N1-N4: light x glasses),
 in which all 9 runs of the inner L9 array are done in a random order. Each run:
 
-  0. measure the room's light (analytics.image_quality, ~3 s, while the camera is free)
+  0. after Enter (seated, facing the screen): measure the room's light (analytics.image_quality,
+     ~3 s, while the camera is still free); a mismatch is measured again, then asked about
   1. start the tracker with the run's settings (`python -m tracker.main --set ...`)
   2. wait until its health rows carry the run's config hash (it's up, with these settings)
-  3. run the `pipeline` protocol (~4 min: natural blinks, still, look left/right, 30 cued blinks)
+  3. run the `pipeline` protocol (~3.1 min: natural blinks, still, look left/right, 25 cued blinks)
   4. stop the tracker; append one row to results.csv
 
 The order is drawn once per sitting and saved, so an interrupted sitting resumes where it
-stopped (runs already completed are skipped). The head-pose screen range is calibrated
+stopped (runs already completed are skipped). `--redo RUN` does one completed run again
+(e.g. after a wrong light reading); the old row stays in results.csv as 'replaced'. The head-pose screen range is calibrated
 once per sitting, with the first run's tracker. V4L2 controls outlive the tracker process,
 so every run sets all exposure controls, and the camera is put back to auto at the end
 (also after Ctrl+C or an error).
@@ -19,6 +21,7 @@ Numbers only: no frames are saved. The scoring of each run (recall, CPU, ...) is
 
 Run:
   python -m analytics.studies.pipeline.taguchi run --sitting N1
+  python -m analytics.studies.pipeline.taguchi run --sitting N1 --redo 5
   python -m analytics.studies.pipeline.taguchi status
 """
 
@@ -45,6 +48,7 @@ ORDERS = HERE / "orders.json"
 TRACKER_LOG = PROJECT_ROOT / "data" / "taguchi_tracker.log"
 COLUMNS = ["sitting", "position", "run", "A", "B", "C", "D", "status", "session_id",
            "protocol_run_id", "config_hash", "started", "ended", "face_px_full", "light_level"]
+RELIGHT_WAIT_S = 2.0       # before the second light reading after a mismatch
 READY_TIMEOUT_S = 90       # camera open + models + first health row (every 10 s)
 
 
@@ -110,6 +114,9 @@ def read_results(path: Path = RESULTS) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+REPLACED = "replaced"   # a completed run that was redone (e.g. a wrong light reading)
+
+
 def append_result(row: dict, path: Path = RESULTS) -> None:
     new = not path.exists()
     with open(path, "a", newline="") as f:
@@ -122,6 +129,26 @@ def append_result(row: dict, path: Path = RESULTS) -> None:
 def done_runs(sitting: str, path: Path = RESULTS) -> set[int]:
     return {int(r["run"]) for r in read_results(path)
             if r["sitting"] == sitting and r["status"] == "completed"}
+
+
+def redone_runs(sitting: str, path: Path = RESULTS) -> set[int]:
+    return {int(r["run"]) for r in read_results(path)
+            if r["sitting"] == sitting and r["status"] == REPLACED}
+
+
+def mark_replaced(sitting: str, run: int, keep_session, path: Path = RESULTS) -> int:
+    """After a redo completed: the run's older completed rows get status 'replaced' (kept in
+    the file, left out of the analysis). Returns how many rows were marked."""
+    rows, n = read_results(path), 0
+    for r in rows:
+        if (r["sitting"] == sitting and int(r["run"]) == run and r["status"] == "completed"
+                and str(r["session_id"]) != str(keep_session)):
+            r["status"], n = REPLACED, n + 1
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        w.writerows({k: r.get(k, "") for k in COLUMNS} for r in rows)
+    return n
 
 
 # --- the real tracker, protocol and camera (replaced by fakes in the tests) --------------
@@ -185,7 +212,8 @@ class Sitting:
     def __init__(self, sitting: str, design: dict, db_path, *, results=RESULTS, orders=ORDERS,
                  start=start_tracker, ready=None, protocol=None, stop=stop_tracker,
                  calibrate=None, restore=None, light=None, chash=expected_hash, ask=input,
-                 out=print, wall=time.time, rng=None, speak=lambda text: None):
+                 out=print, wall=time.time, rng=None, speak=lambda text: None,
+                 sleep=time.sleep):
         if sitting not in design["noise"]:
             raise DesignError(f"unknown sitting {sitting!r}: one of {', '.join(design['noise'])}")
         self.sitting, self.d, self.db = sitting, design, db_path
@@ -196,31 +224,57 @@ class Sitting:
         self.light = light              # () -> {"level", "clipped"}: the room's light, or None
         self.ask, self.out, self.wall, self.rng = ask, out, wall, rng
         self.speak = speak              # spoken cues (espeak) for a sitting without glasses
+        self.sleep = sleep
 
     def _check_light(self, expected: str):
-        """Measure the room's light before a run; warn if it doesn't match the sitting."""
+        """Measure the room's light after Enter, while I sit facing the screen (the meter reads
+        the middle of the picture, which is then my face, as in every other run). A mismatch
+        is measured once more; if it persists, ask before running. Returns the level saved."""
         if self.light is None:
             return None
         from analytics.image_quality import classify
-        m = self.light()
-        cls = classify(m["level"], m["clipped"], self.d.get("light_boundary"))
-        note = f" = {cls}" if cls else " (no bright/dim boundary set yet)"
-        self.out(f"Light level {m['level']:.0f}{note}.")
+        boundary = self.d.get("light_boundary")
+
+        def read():
+            m = self.light()
+            cls = classify(m["level"], m["clipped"], boundary)
+            note = f" = {cls}" if cls else " (no bright/dim boundary set yet)"
+            self.out(f"Light level {m['level']:.0f}{note}.")
+            return m["level"], cls
+
+        level, cls = read()
+        if cls is not None and cls != expected:
+            self.out(f"Light reads {cls}. Sit still facing the screen; measuring again...")
+            self.speak(f"Light reads {cls}. Sit still facing the screen.")
+            self.sleep(RELIGHT_WAIT_S)
+            level, cls = read()
         if cls is not None and cls != expected:
             self.out(f"WARNING: this sitting expects {expected} light, but the room measures {cls}. "
                      "Change the light, or Ctrl+C and run the matching sitting.")
             self.speak(f"Warning. The room is {cls}. This sitting needs {expected} light.")
+            self.ask("Press Enter to run anyway (or Ctrl+C to stop)... ")
         else:
             self.speak(f"Light {cls}" if cls else "Light measured")
-        return m["level"]
+        return level
 
-    def run(self) -> list[dict]:
+    def run(self, redo: int | None = None) -> list[dict]:
+        """All runs not done yet, in the sitting's order; or with `redo`, only that L9 run
+        again (it must have been done in this sitting; the old row is marked replaced once
+        the new run completes)."""
         order = sitting_order(self.sitting, self.orders, self.rng)
-        todo = [r for r in order if r not in done_runs(self.sitting, self.results)]
+        done = done_runs(self.sitting, self.results)
+        if redo is not None:
+            if redo not in done:
+                raise ValueError(f"run {redo} hasn't been done in sitting {self.sitting}: "
+                                 f"nothing to redo (done: {sorted(done)})")
+            todo = [redo]
+        else:
+            todo = [r for r in order if r not in done]
         cond = self.d["noise"][self.sitting]
         self.out(f"Sitting {self.sitting}: light {cond['light']}, glasses {cond['glasses']}, at your "
                  f"usual distance. Keep these for the whole sitting.")
-        self.out(f"Run order: {order}. Done: {9 - len(todo)}/9.")
+        self.out(f"Run order: {order}. Done: {len(done)}/9."
+                 + (f" Redoing L9 run {redo}." if redo is not None else ""))
         rows, proc, calibrated = [], None, self.calibrate is None
         try:
             for run in todo:
@@ -228,9 +282,9 @@ class Sitting:
                 labels = level_labels(self.d, run)
                 self.out(f"\n--- run {pos}/9 of the sitting = L9 run {run}: eye {labels['A']} fps, "
                          f"face {labels['B']} fps, downsample /{labels['C']}, exposure {labels['D']}")
-                level = self._check_light(cond["light"])    # before the prompt: you can still react
                 self.speak(f"Run {pos} of 9. Press Enter when ready.")
                 self.ask("Press Enter when you're ready (or Ctrl+C to stop)... ")
+                level = self._check_light(cond["light"])    # seated now; the camera is still free
                 sets = set_args(self.d, run)
                 h, since = self.chash(sets), self.wall()
                 proc = self.start(sets)
@@ -257,6 +311,9 @@ class Sitting:
                        "light_level": level}
                 append_result(row, self.results)
                 rows.append(row)
+                if redo is not None and res["status"] == "completed":
+                    mark_replaced(self.sitting, run, res["session_id"], self.results)
+                    self.out(f"The earlier L9 run {run} is kept in the results as '{REPLACED}'.")
                 self.out(f"Run {run}: {res['status']}, session {res['session_id']}, "
                          f"median face height {row['face_px_full']} px (full frame).")
                 self.speak(f"Run {pos} done.")
@@ -264,8 +321,12 @@ class Sitting:
                     self.out("Sitting stopped. Run the same command again to continue.")
                     break
             else:
-                self.out(f"\nSitting {self.sitting} complete.")
-                self.speak("Sitting complete. Thank you.")
+                if redo is not None:
+                    self.out(f"\nRedo of L9 run {redo} done.")
+                    self.speak("Redo done. Thank you.")
+                else:
+                    self.out(f"\nSitting {self.sitting} complete.")
+                    self.speak("Sitting complete. Thank you.")
         except KeyboardInterrupt:
             self.out("\nSitting stopped. Run the same command again to continue.")
         finally:
@@ -278,8 +339,9 @@ class Sitting:
 def status(design: dict, results=RESULTS) -> str:
     lines = []
     for s in design["noise"]:
-        done = done_runs(s, results)
-        lines.append(f"{s}: {len(done)}/9 runs done {sorted(done) if done else ''}".rstrip())
+        done, redone = done_runs(s, results), redone_runs(s, results)
+        line = f"{s}: {len(done)}/9 runs done {sorted(done) if done else ''}".rstrip()
+        lines.append(line + (f", redone {sorted(redone)}" if redone else ""))
     return "\n".join(lines)
 
 
@@ -297,6 +359,9 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--sitting", required=True, help="noise condition: N1, N2, N3 or N4")
     p_run.add_argument("--no-calibrate", action="store_true",
                        help="skip the head-pose calibration (only if this setup is already calibrated)")
+    p_run.add_argument("--redo", type=int, metavar="RUN",
+                       help="run this L9 run (1-9) of the sitting again; the old result is kept "
+                            "as 'replaced'")
     sub.add_parser("status", help="runs done per sitting")
     args = parser.parse_args(argv)
     design = load_design()
@@ -327,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
         restore=lambda: set_controls(device, design["restore_controls"]),
         light=lambda: measure(device, cam["controls"]), speak=speak)
     try:
-        rows = sitting.run()
+        rows = sitting.run(redo=args.redo)
     except (ValueError, RuntimeError) as e:          # incl. a calibration that failed
         print(f"Stopped: {e}", file=sys.stderr)
         return 1
