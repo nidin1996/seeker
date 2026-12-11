@@ -45,7 +45,7 @@ Which pipeline settings give reliable presence, head pose and **blinks** within 
 
 Distance was dropped from the noise (2026-12-10): I always sit at the same place. Each run records the face height in pixels, so the distance is in the data. With two noise factors, 4 sittings cover every combination (a full 2×2, not a fraction), so a light × glasses interaction is visible too.
 
-**One run** = the `pipeline` protocol (`analytics/protocols/pipeline.yaml`, version 2, 3.2 min): blink normally 60 s, hold still 20 s, look left and right 10 s each, then 25 cued blinks 2–4 s apart (always under 105 s). Instruction for the cued part: blink once at each beep, otherwise blink as you like.
+**One run** = the `pipeline` protocol (`analytics/protocols/pipeline.yaml`, version 2, 3.1 min): blink normally 50 s, hold still 20 s, look left and right 10 s each, then 25 cued blinks 2–4 s apart (always under 105 s). Instruction for the cued part: blink once at each beep, otherwise blink as you like. The natural part is about as many blinks as the cued part: ~31/min at 15 eye fps in the pilot, so ~25 blinks in 50 s. It is a fixed time, not "until 25 blinks", so the setting under test can't decide how long its own test lasts.
 
 **Responses** (scored per run in step 20b): cued-blink recall (the blink ground truth) and precision; natural blink rate (over-counting guard, stable across N1–N4); dip separation S/N (tie-breaker); face detection rate; head-pose jitter; look_away F1; achieved fps per path and eye-frame gaps; CPU, RSS, temperature.
 
