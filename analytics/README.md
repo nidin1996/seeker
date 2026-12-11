@@ -561,17 +561,18 @@ The eye path asked for 15 fps but got frames 60 ms and 105–118 ms apart (38% o
 **Now (config.yaml `camera:`):** 640x480 YUYV, 2 buffers, dynamic framerate off, face path ÷2 = 320x240. A 70 s tracker run gave eye frames at a median of 69 ms (p95 73 ms), no gaps over 100 ms, CPU 91% of one core, RSS 129 MB. The capture size, `downsample`, rates and exposure are chosen by the Taguchi study (L9 × L4).
 
 ## Pipeline protocol: one Taguchi run (Part C, step 19, 2026-12-10)
-`analytics/protocols/pipeline.yaml`, 3.7 min plus 10 s to get ready. Every run of the study restarts the tracker with other settings (`tracker.main --set ...`), so one run has to carry everything the study scores:
+`analytics/protocols/pipeline.yaml`, 3.2 min plus 10 s to get ready (version 2, 2026-12-11; version 1 was 3.7 min with 30 cued blinks). Every run of the study restarts the tracker with other settings (`tracker.main --set ...`), so one run has to carry everything the study scores:
 
 | part | label | s | response |
 |---|---|---|---|
 | blink normally | `normal_blinks` | 60 | warm-up (blink.py learns k from ~20 troughs before the cued blinks) and the natural blink rate for the over-counting guard |
 | hold still | `still` | 20 | head-pose jitter |
 | look left, back, right, back | `look_away` / `present` | 10 each | look_away F1 |
-| blink once at each of 30 beeps, 2–5 s apart | `blink` (instant) | ~105 | cued-blink recall, the blink ground truth |
+| blink once at each of 25 beeps, 2–4 s apart, otherwise blink as you like | `blink` (instant) | ~78 (< 105) | cued-blink recall, the blink ground truth |
 
 - The face is on screen the whole time, for the face detection rate. Dip separation (the tie-breaker) comes from the EAR of the whole run.
 - `grace_s` 0.8 is the reaction time to a beep, as in `blink.yaml`. look_away's ±3 s tolerance covers the turn.
+- **Version 2 (2026-12-11):** version 1 also asked to keep the eyes open between beeps. Holding blinks back while waiting for the next beep was a cognitive load, and recall doesn't need it, so it was dropped; 25 beeps at 2–4 s keep the cued part under 105 s. The N1 sitting done with version 1 is a pilot (study README).
 - `analytics.metrics` scores look_away, jitter and blinks from the labels, so `python -m analytics.report <session_id>` works on a single run. The study's runner (step 20) adds the detection rate, the blink-rate guard and dip separation.
 
 ## Screen range in the database (Part C, step 19b-1, 2026-12-10)
