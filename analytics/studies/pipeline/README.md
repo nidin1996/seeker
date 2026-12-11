@@ -45,7 +45,7 @@ Which pipeline settings give reliable presence, head pose and **blinks** within 
 
 Distance was dropped from the noise (2026-12-10): I always sit at the same place. Each run records the face height in pixels, so the distance is in the data. With two noise factors, 4 sittings cover every combination (a full 2×2, not a fraction), so a light × glasses interaction is visible too.
 
-**One run** = the `pipeline` protocol (`analytics/protocols/pipeline.yaml`, 3.7 min): blink normally 60 s, hold still 20 s, look left and right 10 s each, then 30 cued blinks 2–5 s apart.
+**One run** = the `pipeline` protocol (`analytics/protocols/pipeline.yaml`, version 2, 3.2 min): blink normally 60 s, hold still 20 s, look left and right 10 s each, then 25 cued blinks 2–4 s apart (always under 105 s). Instruction for the cued part: blink once at each beep, otherwise blink as you like.
 
 **Responses** (scored per run in step 20b): cued-blink recall (the blink ground truth) and precision; natural blink rate (over-counting guard, stable across N1–N4); dip separation S/N (tie-breaker); face detection rate; head-pose jitter; look_away F1; achieved fps per path and eye-frame gaps; CPU, RSS, temperature.
 
@@ -70,10 +70,22 @@ Distance was dropped from the noise (2026-12-10): I always sit at the same place
    - Each run adds a row to `results.csv` (session, config hash, median face height in full-frame px, light level). The tracker's output goes to `data/taguchi_tracker.log`.
 4. `python -m analytics.studies.pipeline.taguchi status` shows the runs done per sitting.
 
-`results.csv` and `orders.json` are raw results and stay out of git; this README gets the summarised results.
+`results*.csv` and `orders*.json` are raw results and stay out of git; this README gets the summarised results.
 
 ## Results
 (after the sittings)
+
+### Pilot: N1 with protocol version 1 (2026-12-10/11, sessions 18–26, archived as `results_v1.csv`)
+Version 1 asked for 30 cued blinks 2–5 s apart **and eyes kept open between the beeps**. Holding blinks back while waiting for the next beep was a cognitive load (and I blinked ~8–9 extra times per run anyway), so the protocol was changed to version 2 and the whole study restarts with it. One run per setting, one noise condition: trends only.
+- **Eye fps decides recall:** 10 fps 0.72 (run 1: 0.43), 15 fps 0.94, 28 fps 0.93.
+- **28 eye fps over-counts:** in the cued part, the runs that really reached ~26–27 fps detected 14 and 19 blinks beyond the cued ones, against the ~8–9 I counted myself; 15 fps runs 6–10. At 28 fps the 100 ms minimum spans only 3 frames and the EAR filter is tuned for 15 fps, so wobbles pass as blinks.
+- **Exposure:** sharp (10 ms, gain 100) 0.76, auto 0.90, blurred (30 ms, gain 0) 0.94: the grain of gain 100 seems to cost more than the blur.
+- **Face fps and downsample:** little effect on blinks, large on CPU. ÷3 averaged 237% of one core and couldn't reach its face fps (asked 12 and 8, got 6.0 and 5.5); runs over the 200% budget were all ÷3 or eye 28. Face detection was 1.00 everywhere, also at ÷9 (face ~37–45 px).
+- **Face height at 1080p:** 336–408 px, not the ~520 px estimated (1080p shows a wider view than 640x480).
+- **look_away:** two false alarms came from a narrow calibration (pitch −4.3…10.7° while looking at the screen sits near +12°), not from the settings.
+- **Jitter** 0.5–6.3°, mixed with how still I held; not judged from one run each.
+- Run 9's light level was 9.7 (the others 41–55): the room or the camera's view changed during that run.
+- Candidate from the main effects (not an L9 run): eye 15, face 8, ÷9, blurred.
 
 First look, smoke test 2026-12-10 (no protocol, first 10 s health row only), with the earlier exposure levels: run 8 (eye 28, face 8, ÷3, manual 20 ms) came up in 13 s with face 5.7 fps, eye 22.4 fps, CPU 277% of one core, RSS 178 MB. The start-up seconds are included, so this isn't a result, but ÷3 with 28 eye fps may be over budget.
 
