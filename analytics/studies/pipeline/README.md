@@ -77,8 +77,31 @@ Then a general rule (face px, fps) for auto-calibration.
    - `--redo RUN` does one completed L9 run of the sitting again (e.g. after a wrong light reading). The old row stays in `results.csv` with status `replaced` (left out of the analysis), marked only once the new run completes; `status` lists the redone runs.
    - Each run adds a row to `results.csv` (session, config hash, median face height in full-frame px, light level). The tracker's output goes to `data/taguchi_tracker.log`.
 4. `python -m analytics.studies.pipeline.taguchi status` shows the runs done per sitting.
+5. `python -m analytics.studies.pipeline.responses` scores every completed run into `responses.csv` (next section); `--sitting N4` prints only that sitting.
 
-`results*.csv` and `orders*.json` are raw results and stay out of git; this README gets the summarised results.
+`results*.csv`, `responses*.csv` and `orders*.json` are raw results and stay out of git; this README gets the summarised results.
+
+## Responses (step 20b)
+`analytics/studies/pipeline/responses.py` turns each completed run of `results.csv` into one row of `responses.csv` (`replaced` runs are skipped). It recomputes all runs every time, from the database, with the same code as the daily metrics (`analytics/metrics.py`) and the blink detector (`tracker/detectors/blink.py`). About 4 s per run (see Open issues).
+
+| group | column | how it is computed |
+|---|---|---|
+| ids | `sitting`, `run`, `A`–`D`, `session_id`, `light_level`, `face_px_full` | copied from `results.csv` |
+| blinks | `recall`, `precision` | cued blinks as `score_blink`: a detection from 0.3 s before to grace 0.8 + 0.3 s after a beep is a hit |
+| | `recall_1st`, `recall_2nd` | recall of the first and second half of the cues (12 and 13): are late cued blinks missed more? |
+| | `extra_cued` | detections in the cued part that match no beep (my own blinks plus false ones) |
+| | `natural_rate` | blinks/min in the 50 s natural part, without its first 10 s (k is still the fixed fallback then): the over-counting guard |
+| | `cue_dip` | median over the beeps of: lowest EAR from 0.3 s before to 1.2 s after / median EAR from 3 s to 0.3 s before (lower = deeper blink) |
+| | `dip_sep_db` | dip separation (CLAUDE.md, tie-breaker): `blink.py` replayed on the logged EAR collects every trough; Otsu splits them into wobble and blinks; 20·log10((median blink − median wobble) / std of wobble). Empty when there is no clear split (fewer than 20 troughs or groups < 0.08 apart) |
+| face | `detection_rate` | presence rows / (achieved face fps × protocol time), at most 1 |
+| head | `jitter_yaw/pitch/roll` | std (deg) while still, as `score_look_away` |
+| | `look_away_f1` | the protocol's two look-aways |
+| cost | `fps_face`, `fps_eye` and `*_target` | mean achieved fps per path from the health rows, and the run's settings |
+| | `reaches_fps` | 1 if both paths reach ≥ 90% of their target (decision rule hard limit) |
+| | `eye_gap_p95_ms` | 95th percentile of the gaps between eye frames during the protocol |
+| | `cpu_mean`, `cpu_p95`, `rss_max`, `rss_growth`, `temp_max`, `dropped` | from the health rows (`metrics.cost`); CPU in % of one core |
+
+Warm-up time is not scored: the database doesn't record when each run's tracker started (see Open issues).
 
 ## Results
 (after the sittings)
@@ -120,4 +143,6 @@ Quick look before the step 20b scoring; one run per setting, trends only. Daylig
 (step 21)
 
 ## Open issues
+- **Warm-up time** (a CLAUDE.md metric) isn't measured: the runner would have to record when each tracker started and when its first health row came.
+- **`responses.py` is slow** (~2 min for 36 runs): `signals` has no index on `session_id`, so every session query scans all 2.8 million rows. An index in `analytics/signals.py` would fix it for every metric; not changed in step 20b.
 - `face_px_full` will show whether the face really is ~520 px at 1080p (the estimate assumes 1080p shows the same width as 640x480).
