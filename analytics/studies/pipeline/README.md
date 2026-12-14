@@ -104,7 +104,47 @@ Then a general rule (face px, fps) for auto-calibration.
 Warm-up time is not scored: the database doesn't record when each run's tracker started (see Open issues).
 
 ## Results
-(after the sittings)
+All 36 runs, protocol version 2, 2026-12-11 to 2026-12-13 (N1 row 5 redone after a wrong light reading). Scored with `responses.py`, analysed with `python -m analytics.studies.pipeline.analysis` (step 21a). One run per cell and 25 cues per run, so a single recall has an uncertainty of about ±0.09, and the same setting can swing 0.24 ↔ 0.88 between sittings; only differences of ~0.2 or more mean something.
+
+### Cued recall per setting and condition
+S/N = −10·log10(mean(1/recall²)) over N1–N4 (Taguchi, larger is better; recall floored at 0.04 = one cue of 25, so a run with no hit doesn't make it infinite). It punishes the worst condition. Natural S/N = 10·log10(mean² / variance) of the natural blink rate over N1–N4: the over-counting guard (higher = more stable).
+
+| row | eye fps | face fps | ÷ | exposure | N1 | N2 | N3 | N4 | mean | worst | S/N dB | natural S/N | CPU % | reaches fps |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 10 | 5 | 3 | sharp | 0.80 | 0.60 | 0.00 | 0.00 | 0.35 | 0.00 | −25.0 | −2.4 | 191 | yes |
+| **2** | **10** | **8** | **6** | **auto** | 0.80 | 0.68 | 0.52 | 0.88 | **0.72** | **0.52** | **−3.4** | 7.3 | **142** | yes |
+| 3 | 10 | 12 | 9 | blurred | 1.00 | 0.64 | 0.28 | 0.24 | 0.54 | 0.24 | −9.2 | 3.5 | 150 | yes |
+| 4 | 15 | 5 | 6 | blurred | 0.96 | 0.36 | 0.88 | 0.24 | 0.61 | 0.24 | −8.4 | 6.8 | 143 | yes |
+| 5 | 15 | 8 | 9 | sharp | 0.72 | 0.84 | 0.00 | 0.36 | 0.48 | 0.00 | −22.0 | 3.7 | 146 | yes |
+| 6 | 15 | 12 | 3 | auto | 1.00 | 0.64 | 0.12 | 0.68 | 0.61 | 0.12 | −12.7 | 7.8 | 242 | **no** |
+| 7 | 28 | 5 | 9 | auto | 0.32 | 0.40 | 0.76 | 0.84 | 0.58 | 0.32 | −6.8 | 4.2 | 178 | yes |
+| 8 | 28 | 8 | 3 | blurred | 0.72 | 0.60 | 0.56 | 0.96 | 0.71 | 0.56 | −3.5 | 12.3 | 273 | **no** |
+| 9 | 28 | 12 | 6 | sharp | 0.92 | 0.76 | 0.00 | 0.32 | 0.50 | 0.00 | −22.0 | 0.9 | 235 | yes |
+
+### Main effects and ANOVA (on S/N)
+| factor | levels: mean S/N dB / mean recall | range dB | % of variation | F |
+|---|---|---|---|---|
+| **exposure** | sharp −23.0 / 0.44, auto −7.6 / 0.64, blurred −7.0 / 0.62 | **16.0** | **87.6%** | **52.9 (significant)** |
+| face fps | 5: −13.4 / 0.51, 8: −9.6 / 0.64, 12: −14.7 / 0.55 | 5.0 | 7.3% | 4.4 |
+| eye fps | 10: −12.5 / 0.54, 15: −14.4 / 0.57, 28: −10.8 / 0.60 | 3.6 | 3.4% | 2.1 |
+| downsample | ÷3: −13.7 / 0.56, ÷6: −11.3 / 0.61, ÷9: −12.7 / 0.53 | 2.5 | 1.7% | pooled as error |
+
+An L9 with four factors uses all 8 degrees of freedom, so the weakest factor (downsample) is pooled as the error. With 2 and 2 degrees of freedom, F must reach 19.0 to be significant at 5%: **only exposure is.**
+- **Exposure:** sharp (10 ms, gain 100) fails in dim light: recall 0 in all three N3 runs and 0–0.36 in N4. The picture is dark and grainy, Face Mesh can't find the eyelids and draws a nearly fixed open eye (EAR varied only 6–12% around its median, against ~20% otherwise), so `blink.py` sees no dips (dip separation empty, natural rate 0–9/min). Auto and blurred are equal within noise.
+- **Face fps, eye fps, downsample:** within noise. Face fps 8 is the best level in S/N and recall; face fps 5 the weakest. The eye crop is cut from the full frame, so downsampling only moves the crop's position, which fits its small effect.
+- The N1 pilot's "eye fps decides recall" (10 fps 0.72) did not hold up across the four conditions.
+
+### Noise: light and glasses
+| | glasses off | glasses on | mean |
+|---|---|---|---|
+| bright | 0.80 (N1) | 0.61 (N2) | 0.71 |
+| dim | 0.50 (N4) | 0.35 (N3) | 0.42 |
+| mean | 0.65 | 0.48 | |
+
+**The conditions matter more than any setting except exposure:** dim light costs 0.29 recall, glasses 0.17, and the two add up (interaction −0.04). The median EAR drop at a cue follows the same order: 0.64 (N1), 0.74 (N2), 0.76 (N4), 0.79 (N3). The blinks are there, but they look shallower to Face Mesh through glass and in less light, and `blink.py`'s learned threshold (k) then misses many of them.
+
+### Cost
+CPU depends on the setting only (the same within ±6% in every condition). ÷3 rows 6 and 8 never reached their fps (face 6 of 12 and 5.5 of 8; eye 22 of 28 in row 8): the face path at 640x360 is too slow. Temperature ≤ 61 °C, RSS ≤ 196 MB, detection rate ≥ 0.91 everywhere (≥ 0.99 except the sharp runs in dim light).
 
 ### Pilot: N1 with protocol version 1 (2026-12-10/11, sessions 18–26, archived as `results_v1.csv`)
 Version 1 asked for 30 cued blinks 2–5 s apart **and eyes kept open between the beeps**. Holding blinks back while waiting for the next beep was a cognitive load (and I blinked ~8–9 extra times per run anyway), so the protocol was changed to version 2 and the whole study restarts with it. One run per setting, one noise condition: trends only.
@@ -140,7 +180,25 @@ Quick look before the step 20b scoring; one run per setting, trends only. Daylig
 - Every setting detected 13–54 blinks in the ~80 s cued part beyond the 25 cues, far more than the extra blinks I count myself: step 20b looks at this as the over-counting guard.
 
 ## Decision
-(step 21)
+**Provisional (step 21a, 2026-12-14).** The decision rule, step by step:
+1. **Hard limits:** rows 6 and 8 are out (÷3: they missed their fps in all four conditions). No RSS, temperature or swap problem.
+2. **Recall ≥ 0.9 in every condition and detection ≥ 0.98: no row passes.** The best worst-case recall is 0.52 (row 2).
+3. **Most robust row within the hard limits: row 2**: eye 10 fps, face 8 fps, ÷6, auto exposure. S/N −3.4 dB, recall 0.52–0.88, CPU 142%, within the 200% soft budget.
+
+Predicted from the main effects (additive model, ÷3 excluded), not run yet:
+
+| prediction | setting | S/N dB | CPU % |
+|---|---|---|---|
+| best S/N | eye 28, face 8, ÷6, blurred | −1.0 | ~211 (over the soft budget) |
+| cheapest within noise (best exposure, cheapest level of the non-significant factors) | eye 10, face 5, ÷9, blurred | −7.9 | ~112 |
+| measured row 2 | eye 10, face 8, ÷6, auto | −3.4 | 142 |
+
+The best-S/N prediction gains only 2.4 dB over row 2 for ~70% more CPU, and that gain comes from factors that aren't significant, so it doesn't justify going over the soft budget. The cheapest prediction loses more than it saves. **Row 2 is the setting to carry forward**, with auto or blurred exposure (equal within noise), never sharp.
+
+**Why no setting reaches 0.9:** the camera settings explain little of the variation compared with light and glasses, and the blinks that are missed are visible as shallow dips in the logged EAR. The limit is how `blink.py` reads shallow blinks, not the pipeline. Next:
+- **21b:** replay `blink.py` on the 36 recorded runs with other threshold rules (fixed or differently learned k), scored on the same cued blinks, with the natural rate and extras as the over-counting guard. It suggests values; nothing is written without my OK.
+- **21c:** confirmation runs of row 2 (+ the 21b detector) in N1 and N3, the best and worst condition.
+- **21d:** the Pi profile and the general rule for auto-calibration.
 
 ## Open issues
 - **Warm-up time** (a CLAUDE.md metric) isn't measured: the runner would have to record when each tracker started and when its first health row came.
