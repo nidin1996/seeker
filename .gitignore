@@ -55,3 +55,4 @@ CLAUDE.md
 analytics/studies/pipeline/results*.csv
 analytics/studies/pipeline/orders*.json
 analytics/studies/pipeline/responses*.csv
+analytics/studies/pipeline/blink_replay*.csv
