@@ -73,20 +73,22 @@ detectors:
 
   blink:
     enabled: true         # needs eyes; runs on the eye path after eyes
-    # k is learned from my own blinks (adaptive, Otsu); the fixed k is the fallback. fps
-    # and the rest are tuned later (Part C). Check the rate: python -m analytics.tune rate
-    k: 0.8                # fallback: dip starts when smoothed EAR < recent open level x k
-                          # (5 s eyes-closed sat at 0.72-0.83 x the open level in the eyes Check)
-    release_margin: 0.05  # dip ends at open level x (k + 0.05): hysteresis against flicker
+    # Fixed k since step 21b (2026-12-15, analytics/studies/pipeline/README.md "Blink detector
+    # replay"): the learned k went too deep when blinks look shallow (glasses, dim light) and
+    # halved the natural rate with glasses; fixed k 0.88 + release 0.03 + min_cutoff 6 raised
+    # the worst-condition cued recall 0.52 -> 0.71 with a stable natural rate. Was: learned k
+    # (fallback 0.8), release 0.05, min_cutoff 3.0. Confirmed in step 21c.
+    k: 0.88               # dip starts when smoothed EAR < recent open level x k
+    release_margin: 0.03  # dip ends at open level x (k + 0.03): hysteresis against flicker
     min_ms: 100           # blinks last 100-500 ms (CLAUDE.md)
     max_ms: 500
     ref_window_s: 3.0     # recent open level = median of the last 3 s outside dips
     ref_min_s: 1.0        # before 1 s of history: the session's open-eye baseline instead
-    min_cutoff: 3.0       # One-Euro on EAR: light smoothing, a blink is only 2-5 frames at 15 fps
+    min_cutoff: 6.0       # One-Euro on EAR: higher = less smoothing (keeps short, shallow dips)
     beta: 0.5
     d_cutoff: 1.0
     max_gap_s: 0.3        # face lost longer than this cancels a dip in progress
-    adaptive: true        # learn k from the trough depths of the last adapt_window_s
+    adaptive: false       # true = learn k from the trough depths of the last adapt_window_s
     adapt_window_s: 180
     min_dips: 20          # troughs needed before the learned k is used
     min_depth: 0.03       # a trough = smoothed EAR > 3% below the open level
