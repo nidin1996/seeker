@@ -179,6 +179,26 @@ Quick look before the step 20b scoring; one run per setting, trends only. Daylig
 - The two low recalls (runs 5 and 7) share ÷9, but run 3 (÷9) reached 1.00: one sitting can't separate the factors.
 - Every setting detected 13–54 blinks in the ~80 s cued part beyond the 25 cues, far more than the extra blinks I count myself: step 20b looks at this as the over-counting guard.
 
+## Blink detector replay (step 21b, 2026-12-15)
+`python -m analytics.studies.pipeline.blink_replay` (~3.5 min) feeds the logged EAR of the 24 runs without sharp exposure (rows 2, 3, 4, 6, 7, 8 × N1–N4, 600 cued blinks) through `blink.py` with other settings, from the start of each run as live, and scores them on the cued blinks. Only existing `blink.py` parameters are varied (60 settings): learned k on (with the deepest allowed k 0.60–0.85) or off (fixed k 0.75–0.90), `release_margin` 0.03/0.05, `min_cutoff` 1.5/3/6 (higher = less smoothing). Settings are ranked on rows 2, 4, 7 and checked on rows 3, 6, 8. **Over-counting guard** (both on all 24 runs): the natural rate varies at most 1.5× between the conditions, and extras per minute in the cued part are at most 1.5× the natural rate. Full table: `blink_replay.csv` (gitignored).
+
+**The replay is faithful:** the current config replayed differs from the live events by at most 0.03 recall per condition.
+
+| setting | N1 | N2 | N3 | N4 | worst | S/N dB | natural/min N1–N4 | extras/min | guard |
+|---|---|---|---|---|---|---|---|---|---|
+| live (current config) | 0.80 | 0.55 | 0.52 | 0.64 | 0.52 | −4.4 | 28 14 27 21 (spread 2.0) | 20 | **fails** |
+| **fixed k 0.88, release 0.03, min_cutoff 6** | 0.87 | 0.75 | 0.71 | 0.83 | **0.71** | **−2.2** | 36 33 36 36 (spread 1.1) | 29 | ok |
+| same, train rows 2, 4, 7 | 0.87 | 0.76 | 0.84 | 0.77 | 0.76 | −1.9 | | | ok |
+| same, test rows 3, 6, 8 | 0.88 | 0.73 | 0.57 | 0.88 | 0.57 | −2.7 | | | ok |
+| same, row 2 only | 0.84 | 0.80 | 0.76 | 0.92 | 0.76 | −1.7 | 27 22 42 32 (spread 1.9) | 29 | (4 runs) |
+
+- **The current config fails its own guard:** with learned k, the natural rate drops to half in N2 (14/min vs 28 in N1). Learning k from the last 3 minutes sets the threshold too deep when blinks look shallow (glasses), so the detector counts fewer blinks there: the blink rate would depend on whether I wear glasses.
+- **A fixed, shallower k (0.88) with less smoothing and a smaller release margin** raises the worst-condition recall from 0.52 to 0.71 (S/N +2.2 dB) and makes the natural rate stable across the conditions (33–36/min, spread 1.1). Extras in the cued part (29/min) stay below the natural rate (36/min), so it doesn't fire on noise more than the guard allows. 48 of the 60 settings fail the guard, mostly by an unstable natural rate.
+- **On the held-out rows N3 drops to 0.57**, so part of the train gain is fitting; the confirmation runs (21c) give the real number.
+- **No setting reaches 0.9 in the worst condition.** The remaining gap (dim light with glasses) needs a new rule in `blink.py` (a code change, a separate step), not a config value.
+
+Suggested for 21c (not written; config.yaml changes only after my OK): `detectors.blink`: `adaptive: false`, `k: 0.88`, `release_margin: 0.03`, `min_cutoff: 6.0`.
+
 ## Decision
 **Provisional (step 21a, 2026-12-14).** The decision rule, step by step:
 1. **Hard limits:** rows 6 and 8 are out (÷3: they missed their fps in all four conditions). No RSS, temperature or swap problem.
