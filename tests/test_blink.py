@@ -137,6 +137,17 @@ def test_shallow_blinks_are_missed_with_adaptive_off():
     assert det.k == 0.8 and not det.k_adapted
 
 
+@pytest.mark.parametrize("k", [0.8, 0.88])
+def test_blink_depth_is_learned_with_adaptive_off_and_k_stays_fixed(k):
+    """perclos.py needs the depth; only k must not move."""
+    _, samples = person(0.30, 0.20)
+    learned, fixed = BlinkDetector(k=k), BlinkDetector(k=k, adaptive=False)
+    run(learned, samples)
+    ks = {fixed.update(t, e)["k"] for t, e in samples}
+    assert ks == {k} and not fixed.k_adapted
+    assert learned.k_adapted and fixed.blink_depth == pytest.approx(learned.blink_depth, abs=0.02)
+
+
 def test_fixed_k_until_enough_troughs():
     det = BlinkDetector()
     out = [det.update(t, e) for t, e in series(10, noise=0.01, seed=2)]

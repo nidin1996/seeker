@@ -28,7 +28,8 @@ So k is learned from my own eyes instead of fixed:
       two groups' means are >= `min_separation` apart; otherwise the configured k is the
       fallback (start, short sessions, or no clear blinks).
     - `blink_depth` = median depth of the troughs above the cut (my typical blink), or None.
-      perclos.py uses it to say what "80% closed" means for my eyes.
+      perclos.py uses it to say what "80% closed" means for my eyes. It is learned with
+      `adaptive: false` too: that setting only keeps k fixed (config.yaml since step 21b).
 
 At 15 fps durations come in steps of ~67 ms, so a very fast blink may last one frame
 (67 ms) and be dropped by min_ms; the blink protocol measures how often that happens.
@@ -103,16 +104,16 @@ class BlinkDetector:
         self.blink_depth: float | None = None
 
     def _adapt(self, ts: float) -> None:
-        """Re-learn k from the recent trough depths (Otsu); fall back to k_fixed."""
+        """Learn blink_depth from the recent trough depths (Otsu), and k too if adaptive.
+        Without a clear split: k_fixed and no depth."""
         while self._troughs and ts - self._troughs[0][0] > self.adapt_window_s:
             self._troughs.popleft()
         cut = otsu_cut([d for _, d in self._troughs], self.min_dips, self.min_separation)
-        if not self.adaptive or cut is None:
-            self.k, self.k_adapted, self.blink_depth = self.k_fixed, False, None
-        else:
-            self.k = min(max(1.0 - cut, self.k_range[0]), self.k_range[1])
-            self.k_adapted = True
-            self.blink_depth = statistics.median(d for _, d in self._troughs if d > cut)
+        self.blink_depth = (None if cut is None else
+                            statistics.median(d for _, d in self._troughs if d > cut))
+        self.k_adapted = self.adaptive and cut is not None
+        self.k = (min(max(1.0 - cut, self.k_range[0]), self.k_range[1]) if self.k_adapted
+                  else self.k_fixed)
 
     def _track_trough(self, ts: float, depth: float) -> None:
         if depth > self.min_depth:
