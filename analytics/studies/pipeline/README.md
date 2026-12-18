@@ -197,7 +197,17 @@ Quick look before the step 20b scoring; one run per setting, trends only. Daylig
 - **On the held-out rows N3 drops to 0.57**, so part of the train gain is fitting; the confirmation runs (21c) give the real number.
 - **No setting reaches 0.9 in the worst condition.** The remaining gap (dim light with glasses) needs a new rule in `blink.py` (a code change, a separate step), not a config value.
 
-Suggested for 21c (not written; config.yaml changes only after my OK): `detectors.blink`: `adaptive: false`, `k: 0.88`, `release_margin: 0.03`, `min_cutoff: 6.0`.
+Written to config.yaml on 2026-12-15 after my OK, to be confirmed in 21c: `detectors.blink`: `adaptive: false`, `k: 0.88`, `release_margin: 0.03`, `min_cutoff: 6.0`.
+
+**PERCLOS side effect, fixed 2026-12-18.** PERCLOS defines "closed" from the blink depth that `blink.py` learns. `adaptive: false` also switched that learning off, so the closed line fell back to 0.88 × the open level. `blink.py` now always learns the depth; `adaptive` only decides whether k follows it. Replayed on all 55 recorded sessions with eye data (mean PERCLOS per session, head-away frames not excluded):
+
+| | learned k (before 21b) | fixed k, no depth | fixed k, depth learned (now) |
+|---|---|---|---|
+| median of 55 sessions | 10.3% | 22.5% | 13.0% |
+| session 10 (36 min, work) | 6.3% | 14.4% | 7.0% |
+| session 17 (92 min) | 8.7% | 18.5% | 9.7% |
+
+Blink events are identical with and without the fix. PERCLOS still reads slightly higher than before 21b (about 1 point in the two long sessions, more in 3-minute runs): the lighter smoothing keeps deeper dips, and until the depth is learned the closed line is 0.88 instead of 0.80. So compare PERCLOS across 2026-12-15 with care. No data was logged between the config change and the fix.
 
 ## Decision
 **Provisional (step 21a, 2026-12-14).** The decision rule, step by step:
