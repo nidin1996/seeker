@@ -1,8 +1,10 @@
 """Tests for analytics/studies/pipeline/responses.py: synthetic runs in a temporary database
 (the real schemas), no camera, no images."""
 
+import argparse
 import csv
 import math
+import random
 import sqlite3
 from contextlib import closing
 
@@ -164,3 +166,49 @@ def test_replaced_rows_are_skipped_and_the_file_is_stable(tmp_path, design):
     header = first.splitlines()[0].split(",")
     assert header == R.COLUMNS and "recall" in header and "dip_sep_db" in header
     assert "N2" in R.summary(rows)
+
+
+def test_reaction_recall_counts_only_blinks_in_the_reaction_window():
+    cues = [10.0 * i for i in range(1, 11)]
+    r = R.reaction_recall([c + 0.5 for c in cues[:6]], cues, (0.0, 110.0))
+    assert r["share"] == 0.6 and r["chance"] == 0 and r["recall"] == pytest.approx(0.6)
+    # inside the old wide window (-0.3 .. +1.1 s) but not a reaction to the beep
+    for offset in (-0.2, 0.1, 1.0):
+        early = R.reaction_recall([c + offset for c in cues], cues, (0.0, 110.0))
+        assert early["share"] == 0 and early["recall"] < 0
+    assert R.reaction_recall([1.0], [], (0.0, 110.0)) is None
+    assert R.reaction_recall([1.0], cues, None) is None
+
+
+def test_reaction_recall_is_zero_for_unrelated_blinks_and_true_for_mixed_ones():
+    """Random blinks at any rate score ~0; with 70% real answers on top it finds the 70%."""
+    rng = random.Random(1)
+    cues, t = [], 5.0
+    while len(cues) < 800:
+        cues.append(t)
+        t += rng.uniform(2, 4)
+    for rate in (0.2, 0.8):                                            # 12 and 48 blinks/min
+        noise = []
+        u = rng.expovariate(rate)
+        while u < t:
+            noise.append(u)
+            u += rng.expovariate(rate)
+        r = R.reaction_recall(noise, cues, (0.0, t))
+        assert r["share"] > 0.05 and r["recall"] == pytest.approx(0, abs=0.05)
+        real = [c + 0.55 for c in cues if rng.random() < 0.7]
+        assert R.reaction_recall(noise + real, cues, (0.0, t))["recall"] == pytest.approx(0.7, abs=0.05)
+
+
+def test_run_row_has_the_corrected_recall(tmp_path, design):
+    db = tmp_path / "s.db"
+    r = R.score_run(db, results_row(build_session(db)), design)
+    assert r["recall"] == 0.6                                          # wide window, unchanged
+    assert r["reaction_share"] == 0 and r["recall_corr"] <= 0          # blinks at +0.2 s: too early
+
+
+def test_parse_confirm():
+    rows = R.parse_confirm("N3:2:64,65")
+    assert rows == [{"sitting": "N3", "run": "2", "session_id": 64},
+                    {"sitting": "N3", "run": "2", "session_id": 65}]
+    with pytest.raises(argparse.ArgumentTypeError):
+        R.parse_confirm("N3:64")
