@@ -87,8 +87,10 @@ Then a general rule (face px, fps) for auto-calibration.
 | group | column | how it is computed |
 |---|---|---|
 | ids | `sitting`, `run`, `A`–`D`, `session_id`, `light_level`, `face_px_full` | copied from `results.csv` |
-| blinks | `recall`, `precision` | cued blinks as `score_blink`: a detection from 0.3 s before to grace 0.8 + 0.3 s after a beep is a hit |
-| | `recall_1st`, `recall_2nd` | recall of the first and second half of the cues (12 and 13): are late cued blinks missed more? |
+| blinks | `recall`, `precision` | cued blinks as `score_blink`: a detection from 0.3 s before to grace 0.8 + 0.3 s after a beep is a hit. Inflated by chance hits (see Corrected results) |
+| | `reaction_share`, `reaction_chance` | share of beeps with a blink 0.35–0.75 s after them, and the share unrelated blinks would give (from the rate of the blinks outside these windows) |
+| | **`recall_corr`** | (share − chance) / (1 − chance): the score settings are compared on; can be slightly below 0 |
+| | `recall_1st`, `recall_2nd` | wide recall of the first and second half of the cues (12 and 13): are late cued blinks missed more? |
 | | `extra_cued` | detections in the cued part that match no beep (my own blinks plus false ones) |
 | | `natural_rate` | blinks/min in the 50 s natural part, without its first 10 s (k is still the fixed fallback then): the over-counting guard |
 | | `cue_dip` | median over the beeps of: lowest EAR from 0.3 s before to 1.2 s after / median EAR from 3 s to 0.3 s before (lower = deeper blink) |
@@ -103,8 +105,68 @@ Then a general rule (face px, fps) for auto-calibration.
 
 Warm-up time is not scored: the database doesn't record when each run's tracker started (see Open issues).
 
-## Results
-All 36 runs, protocol version 2, 2026-12-11 to 2026-12-13 (N1 row 5 redone after a wrong light reading). Scored with `responses.py`, analysed with `python -m analytics.studies.pipeline.analysis` (step 21a). One run per cell and 25 cues per run, so a single recall has an uncertainty of about ±0.09, and the same setting can swing 0.24 ↔ 0.88 between sittings; only differences of ~0.2 or more mean something.
+## Corrected results (2026-12-20)
+**These replace the recall numbers, main effects and ranking in "Results" and "Blink detector replay" below.** Those used the wide-window recall, which turned out to be mostly chance.
+
+### What was wrong with the old recall
+It counted a hit for any blink from 0.3 s before to 1.1 s after a beep. I blink as I like between the beeps, so with about two detections per beep many hits were luck. Shifting the detected blinks in time, so they no longer line up with the beeps, still scored 0.58 of 0.63 (study config, 24 runs) and 0.76 of 0.79 (config from step 21b). A setting could raise its recall by firing more often, and the over-counting guard missed it because the natural rate rose too.
+
+The answers to the beeps are real and sharply timed: they start 0.40–0.70 s after the beep at 10, 15 and 28 eye fps alike. **`recall_corr`** counts only blinks 0.35–0.75 s after a beep and takes off the share unrelated blinks would give: (share − chance) / (1 − chance). With shifted timing it averages 0.03 over the 42 real runs. Beeps I didn't answer, or answered outside the window, count as misses, so it is a cautious number: 0.5 does not mean that half of my blinks go undetected.
+
+### Corrected recall per setting
+| row | eye fps | face fps | ÷ | exposure | N1 | N2 | N3 | N4 | mean | worst | S/N dB | CPU % | reaches fps |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 10 | 5 | 3 | sharp | 0.49 | 0.27 | 0.00 | 0.00 | 0.19 | 0.00 | −25.0 | 191 | yes |
+| **2** | **10** | **8** | **6** | **auto** | 0.60 | 0.50 | 0.32 | 0.64 | **0.51** | **0.32** | **−6.8** | **142** | yes |
+| 3 | 10 | 12 | 9 | blurred | 0.60 | 0.54 | 0.08 | 0.13 | 0.34 | 0.08 | −17.3 | 150 | yes |
+| 4 | 15 | 5 | 6 | blurred | 0.51 | −0.02 | 0.45 | 0.15 | 0.27 | −0.02 | −22.3 | 143 | yes |
+| 5 | 15 | 8 | 9 | sharp | 0.51 | 0.60 | −0.01 | 0.14 | 0.31 | −0.01 | −22.3 | 146 | yes |
+| 6 | 15 | 12 | 3 | auto | 0.46 | 0.58 | 0.03 | 0.18 | 0.31 | 0.03 | −22.2 | 242 | **no** |
+| 7 | 28 | 5 | 9 | auto | −0.03 | 0.25 | 0.62 | 0.43 | 0.32 | −0.03 | −22.1 | 178 | yes |
+| 8 | 28 | 8 | 3 | blurred | 0.32 | 0.36 | 0.37 | 0.84 | 0.47 | 0.32 | −8.2 | 273 | **no** |
+| 9 | 28 | 12 | 6 | sharp | 0.44 | 0.47 | 0.00 | 0.18 | 0.27 | 0.00 | −22.2 | 235 | yes |
+
+- **Row 2 still wins**, in S/N and in mean recall, at the lowest CPU.
+- **No factor is significant any more** (F must reach 19): face fps 10.1, exposure 5.0, eye fps 3.2, downsample pooled. S/N is dominated by single runs near zero, so the order of the factors is uncertain.
+- **Sharp exposure still fails in N3** (dim, glasses): no reactions detected in any of its three runs. That doesn't depend on the score.
+- **Light and glasses:** N1 0.43, N2 0.39, N3 0.21, N4 0.30. Dim light costs 0.16, glasses 0.07, less than the old score said.
+
+### Face, head and natural blink rate
+Mean over all runs with that level (12 runs each):
+
+| factor | level | face detection | yaw jitter (deg) | look_away F1 | natural blinks/min |
+|---|---|---|---|---|---|
+| eye fps | 10 / 15 / 28 | 0.989 / 0.985 / 0.990 | 2.1 / 2.8 / 2.2 | 0.79 / 0.84 / 0.77 | **13.6 / 18.4 / 24.8** |
+| face fps | 5 / 8 / 12 | 0.990 / 0.984 / 0.991 | 2.8 / 2.5 / 1.8 | 0.79 / 0.81 / 0.80 | 20.6 / 16.4 / 19.8 |
+| downsample | ÷3 / ÷6 / ÷9 | 0.990 / 0.990 / 0.984 | 2.5 / 2.6 / 2.0 | 0.73 / 0.81 / 0.85 | 14.6 / 18.2 / 23.9 |
+| exposure | sharp / auto / blurred | **0.971** / 0.998 / 0.996 | 2.1 / 2.1 / 2.9 | **0.59** / 0.90 / 0.91 | 12.8 / 23.1 / 20.9 |
+
+- **The face path is robust:** ÷9 (213x120) finds the face as often as ÷3, and 5 face fps as often as 12. Only sharp exposure hurts it.
+- **The counted blink rate rises with eye fps** (13.6 to 24.8 per minute). Blink rates recorded at different eye fps must not be compared.
+
+### Confirmation runs (step 21c, 2026-12-18)
+Row 2 with the blink config from step 21b, three runs per condition (sessions 64–69). N3 at light ~35; N1 at ~58 under lamps, not daylight as in the study (79–115).
+
+| | corrected recall per run | mean | natural blinks/min per run |
+|---|---|---|---|
+| N3 (dim, glasses) | 0.40, 0.63, 0.57 | 0.53 | 27, 13.5, 15 (mean 18.5) |
+| N1 (bright, no glasses) | 0.36, 0.38, 0.79 | 0.51 | 37.5, 16.5, 27 (mean 27.0) |
+
+Row 2 reaches about 0.5 in both conditions. The natural rate differs 1.46× between them, just inside the 1.5 guard. One setting gave 0.36 and 0.79 within ten minutes, so **a single run is very noisy** and small differences between rows mean nothing. Wide-window recall was 0.79 and 0.77, which "passed" a target (0.66) that shifted timing passes too.
+
+### Blink settings again
+The 60 settings ranked on corrected recall: the top one is again fixed k 0.88, release 0.03, min_cutoff 6, the current config. Old against new config on the same recordings:
+
+| runs | old (learned k) | new (fixed k 0.88) | difference (95% interval) |
+|---|---|---|---|
+| study, 24 runs | 0.38 | 0.45 | +0.07 (0.00 to 0.14) |
+| of these, held-out rows 3, 6, 8 | 0.38 | 0.41 | +0.03 (−0.07 to 0.16) |
+| confirmation, 6 runs | 0.57 | 0.55 | −0.02 (−0.08 to 0.03) |
+
+**The new config is not shown to find more blinks** on recordings it wasn't chosen from. Its clear gain is stability: the natural rate varies 1.1× between the conditions instead of 2.0×. It is kept for that reason.
+
+## Results (old wide-window recall, superseded)
+All 36 runs, protocol version 2, 2026-12-11 to 2026-12-13 (N1 row 5 redone after a wrong light reading). Scored with `responses.py`, analysed with `python -m analytics.studies.pipeline.analysis --score recall` (step 21a). One run per cell and 25 cues per run, so a single recall has an uncertainty of about ±0.09, and the same setting can swing 0.24 ↔ 0.88 between sittings; only differences of ~0.2 or more mean something.
 
 ### Cued recall per setting and condition
 S/N = −10·log10(mean(1/recall²)) over N1–N4 (Taguchi, larger is better; recall floored at 0.04 = one cue of 25, so a run with no hit doesn't make it infinite). It punishes the worst condition. Natural S/N = 10·log10(mean² / variance) of the natural blink rate over N1–N4: the over-counting guard (higher = more stable).
@@ -179,7 +241,7 @@ Quick look before the step 20b scoring; one run per setting, trends only. Daylig
 - The two low recalls (runs 5 and 7) share ÷9, but run 3 (÷9) reached 1.00: one sitting can't separate the factors.
 - Every setting detected 13–54 blinks in the ~80 s cued part beyond the 25 cues, far more than the extra blinks I count myself: step 20b looks at this as the over-counting guard.
 
-## Blink detector replay (step 21b, 2026-12-15)
+## Blink detector replay (step 21b, 2026-12-15; old recall, superseded)
 `python -m analytics.studies.pipeline.blink_replay` (~3.5 min) feeds the logged EAR of the 24 runs without sharp exposure (rows 2, 3, 4, 6, 7, 8 × N1–N4, 600 cued blinks) through `blink.py` with other settings, from the start of each run as live, and scores them on the cued blinks. Only existing `blink.py` parameters are varied (60 settings): learned k on (with the deepest allowed k 0.60–0.85) or off (fixed k 0.75–0.90), `release_margin` 0.03/0.05, `min_cutoff` 1.5/3/6 (higher = less smoothing). Settings are ranked on rows 2, 4, 7 and checked on rows 3, 6, 8. **Over-counting guard** (both on all 24 runs): the natural rate varies at most 1.5× between the conditions, and extras per minute in the cued part are at most 1.5× the natural rate. Full table: `blink_replay.csv` (gitignored).
 
 **The replay is faithful:** the current config replayed differs from the live events by at most 0.03 recall per condition.
@@ -210,7 +272,20 @@ Written to config.yaml on 2026-12-15 after my OK, to be confirmed in 21c: `detec
 Blink events are identical with and without the fix. PERCLOS still reads slightly higher than before 21b (about 1 point in the two long sessions, more in 3-minute runs): the lighter smoothing keeps deeper dips, and until the depth is learned the closed line is 0.88 instead of 0.80. So compare PERCLOS across 2026-12-15 with care. No data was logged between the config change and the fix.
 
 ## Decision
-**Provisional (step 21a, 2026-12-14).** The decision rule, step by step:
+**Current (2026-12-20), on the corrected recall:**
+- **Pipeline setting: row 2** (eye 10 fps, face 8 fps, ÷6, auto exposure): best S/N and mean recall, 142% CPU, within the soft budget. No predicted setting is worth chasing: the best one (blurred instead of auto) is only 1.1 dB ahead, which is noise.
+- **Blink config: unchanged** (fixed k 0.88), for its stable natural rate.
+- **No setting meets the 0.9 goal**, which was set for the old recall. The best single run reaches 0.84 corrected. A goal on the corrected score is still to be chosen.
+
+**To do later (step 21d, postponed 2026-12-20):**
+- save the Pi profile
+- write the general rule (face px, fps) for auto-calibration
+- build auto-calibration, including the head-pose screen range
+- get a working profile on a second camera or machine (e.g. the Mac)
+
+Until then the settings stay in `config.yaml`, which does **not** yet hold row 2's capture and pipeline settings.
+
+**Earlier decision (step 21a, 2026-12-14, old recall).** The decision rule, step by step:
 1. **Hard limits:** rows 6 and 8 are out (÷3: they missed their fps in all four conditions). No RSS, temperature or swap problem.
 2. **Recall ≥ 0.9 in every condition and detection ≥ 0.98: no row passes.** The best worst-case recall is 0.52 (row 2).
 3. **Most robust row within the hard limits: row 2**: eye 10 fps, face 8 fps, ÷6, auto exposure. S/N −3.4 dB, recall 0.52–0.88, CPU 142%, within the 200% soft budget.
@@ -228,9 +303,11 @@ The best-S/N prediction gains only 2.4 dB over row 2 for ~70% more CPU, and that
 **Why no setting reaches 0.9:** the camera settings explain little of the variation compared with light and glasses, and the blinks that are missed are visible as shallow dips in the logged EAR. The limit is how `blink.py` reads shallow blinks, not the pipeline. Next:
 - **21b:** replay `blink.py` on the 36 recorded runs with other threshold rules (fixed or differently learned k), scored on the same cued blinks, with the natural rate and extras as the over-counting guard. It suggests values; nothing is written without my OK.
 - **21c:** confirmation runs of row 2 (+ the 21b detector) in N1 and N3, the best and worst condition.
-- **21d:** the Pi profile and the general rule for auto-calibration.
+- **21d:** the Pi profile and the general rule for auto-calibration (postponed, see above).
 
 ## Open issues
+- **Dip separation** is always replayed with the current blink config, so the `dip_sep_db` values in `responses.csv` changed when the config did (32 of 36 runs). It is only the tie-breaker.
+- **Raw signals are deleted after 14 days:** the study's from 2026-12-24 14:38 on. After that its runs can't be rescored or replayed; `responses.csv` keeps the scores, so don't rerun `responses.py` then: it would overwrite them.
 - **Warm-up time** (a CLAUDE.md metric) isn't measured: the runner would have to record when each tracker started and when its first health row came.
 - **`responses.py` is slow** (~2 min for 36 runs): `signals` has no index on `session_id`, so every session query scans all 2.8 million rows. An index in `analytics/signals.py` would fix it for every metric; not changed in step 20b.
 - `face_px_full` will show whether the face really is ~520 px at 1080p (the estimate assumes 1080p shows the same width as 640x480).
