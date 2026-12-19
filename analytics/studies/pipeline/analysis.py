@@ -1,5 +1,8 @@
 """Taguchi pipeline study, analysis (Part C, step 21a). Reads responses.csv only (no database).
 
+The recall analysed is recall_corr (chance-corrected, see responses.py); --score recall gives
+the old wide-window recall, which chance hits inflate.
+
   1. per L9 row: cued recall in N1-N4, mean, worst, S/N larger-is-better
      = -10*log10(mean(1/recall^2)) with recall floored at RECALL_FLOOR (one cue of 25, so a
      run with no hit doesn't make S/N infinite); natural-rate stability as S/N nominal-is-best
@@ -14,6 +17,7 @@
        best S/N      the best level of every factor
        cheapest      the best level of the significant factors (F >= F_CRIT), the cheapest
                      level (CPU) of the others: "within noise, the lower CPU" (decision rule)
+  7. the other responses per factor level: face detection, yaw jitter, look_away F1, natural rate
 
 Run:
   python -m analytics.studies.pipeline.analysis
@@ -29,6 +33,9 @@ from pathlib import Path
 from analytics.studies.pipeline.responses import RESPONSES
 from analytics.studies.pipeline.taguchi import load_design
 
+SCORES = ("recall_corr", "recall")   # chance-corrected (default), old wide window
+OTHER = (("detection_rate", "detection", 3), ("jitter_yaw", "yaw jitter deg", 2),
+         ("look_away_f1", "look_away F1", 2), ("natural_rate", "natural blinks/min", 1))
 RECALL_FLOOR = 0.04        # one cue of 25
 REQUIRED_RECALL = 0.9      # in every noise condition
 REQUIRED_DETECTION = 0.98
@@ -73,14 +80,14 @@ def sn_nominal(values) -> float | None:
 
 
 # --- 1. per row --------------------------------------------------------------------------
-def row_table(rows: list[dict]) -> list[dict]:
+def row_table(rows: list[dict], score: str = SCORES[0]) -> list[dict]:
     """One entry per L9 row, over all its noise conditions."""
     out = {}
     for r in rows:
         e = out.setdefault(int(r["run"]), {"run": int(r["run"]), **{k: r[k] for k in FACTORS},
                                             "recall": {}, "natural": {}, "cpu": [], "dip_sep": [],
                                             "detection": [], "reaches": [], "rss": [], "temp": []})
-        e["recall"][r["sitting"]] = _f(r["recall"])
+        e["recall"][r["sitting"]] = _f(r[score])
         e["natural"][r["sitting"]] = _f(r["natural_rate"])
         for key, col in (("cpu", "cpu_mean"), ("dip_sep", "dip_sep_db"), ("detection", "detection_rate"),
                          ("reaches", "reaches_fps"), ("rss", "rss_max"), ("temp", "temp_max")):
@@ -152,12 +159,12 @@ def anova(table: list[dict], design: dict) -> dict:
 
 
 # --- 4. noise ----------------------------------------------------------------------------
-def noise_effects(rows: list[dict], design: dict) -> dict:
+def noise_effects(rows: list[dict], design: dict, score: str = SCORES[0]) -> dict:
     cells = {}
     for r in rows:
         cond = design["noise"][r["sitting"]]
-        if _f(r["recall"]) is not None:
-            cells.setdefault((cond["light"], str(cond["glasses"])), []).append(_f(r["recall"]))
+        if _f(r[score]) is not None:
+            cells.setdefault((cond["light"], str(cond["glasses"])), []).append(_f(r[score]))
     mean = {k: statistics.mean(v) for k, v in cells.items()}
     by = lambda i, val: statistics.mean([x for k, v in cells.items() if k[i] == val for x in v])
     lights = sorted({k[0] for k in cells})
@@ -247,13 +254,26 @@ def predict(table: list[dict], design: dict, cheap: bool = False) -> dict:
             "significant": [f for f in FACTORS if sig[f]]}
 
 
+# --- 7. other responses ------------------------------------------------------------------
+def level_means(rows: list[dict], design: dict, column: str) -> dict:
+    """{factor: {level: mean of a responses.csv column over every run with that level}}"""
+    out = {}
+    for f in FACTORS:
+        out[f] = {}
+        for lv in level_order(design, f):
+            vals = [_f(r[column]) for r in rows if str(r[f]) == lv and _f(r[column]) is not None]
+            out[f][lv] = statistics.mean(vals) if vals else None
+    return out
+
+
 # --- report ------------------------------------------------------------------------------
-def report(rows: list[dict], design: dict) -> str:
+def report(rows: list[dict], design: dict, score: str = SCORES[0]) -> str:
     sits = sorted({r["sitting"] for r in rows})
     names = {f: design["factors"][f]["name"] for f in FACTORS}
-    t = row_table(rows)
+    t = row_table(rows, score)
     n = lambda v, nd=2: "-" if v is None else f"{v:.{nd}f}"
-    L = ["1. Recall per L9 row (S/N larger-is-better, recall floored at "
+    L = [f"Recall used: {score}" + (" (chance-corrected)" if score == SCORES[0] else " (wide window)"), "",
+         "1. Recall per L9 row (S/N larger-is-better, recall floored at "
          f"{RECALL_FLOOR}; natural S/N = stability of the natural rate)",
          f"row  {'  '.join(f'{names[f]:>13}' for f in FACTORS)}  " + " ".join(f"{s:>5}" for s in sits)
          + "   mean worst  S/N dB  natS/N  CPU  fps"]
@@ -276,7 +296,7 @@ def report(rows: list[dict], design: dict) -> str:
         L.append(f"  {names[f]:<10} {x['ss']:6.1f} {x['df']:>4} {x['ms']:7.1f} "
                  f"{'(pooled)' if x['pooled'] else n(x['F'], 1):>7}   {x['pct']:5.1f}%"
                  + ("   significant" if x["significant"] else ""))
-    ne = noise_effects(rows, design)
+    ne = noise_effects(rows, design, score)
     L += ["", "4. Noise (mean cued recall over all runs)",
           "  light:   " + "   ".join(f"{k} {v:.2f}" for k, v in ne["light"].items()),
           "  glasses: " + "   ".join(f"{k} {v:.2f}" for k, v in ne["glasses"].items()),
@@ -312,6 +332,13 @@ def report(rows: list[dict], design: dict) -> str:
         L.append("  excluded: " + ", ".join(excluded))
     L.append("  significant factors (best level kept in 'cheapest'): "
              + (", ".join(names[f] for f in p.get("significant", [])) or "none"))
+    L += ["", "7. Other responses (mean over all runs with that level)",
+          f"  {'':<26}" + "  ".join(f"{title:>18}" for _, title, _ in OTHER)]
+    means = {col: level_means(rows, design, col) for col, _, _ in OTHER}
+    for f in FACTORS:
+        for lv in level_order(design, f):
+            L.append(f"  {names[f]:<11}{lv:<15}"
+                     + "  ".join(f"{n(means[col][f][lv], nd):>18}" for col, _, nd in OTHER))
     return "\n".join(L)
 
 
@@ -319,12 +346,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m analytics.studies.pipeline.analysis")
     parser.add_argument("--responses", type=Path, default=RESPONSES,
                         help="responses.csv (python -m analytics.studies.pipeline.responses)")
+    parser.add_argument("--score", choices=SCORES, default=SCORES[0],
+                        help="recall column to analyse (default: the chance-corrected one)")
     args = parser.parse_args(argv)
     if not args.responses.exists():
         print(f"{args.responses} not found: run python -m analytics.studies.pipeline.responses first",
               file=sys.stderr)
         return 1
-    print(report(read_responses(args.responses), load_design()))
+    print(report(read_responses(args.responses), load_design(), args.score))
     return 0
 
 

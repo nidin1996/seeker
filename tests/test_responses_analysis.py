@@ -30,7 +30,7 @@ def make_rows(design, recall, cpu=lambda lv: 150.0, reaches=lambda lv: 1, sittin
         for run in range(1, 10):
             lv = levels(design, run)
             r = {k: "" for k in COLUMNS}
-            r.update(sitting=s, run=run, **lv, recall=recall(lv, s), natural_rate=natural(lv, s),
+            r.update(sitting=s, run=run, **lv, recall=1.0, recall_corr=recall(lv, s), natural_rate=natural(lv, s),
                      cpu_mean=cpu(lv), reaches_fps=reaches(lv), detection_rate=1.0, rss_max=170,
                      temp_max=55, dip_sep_db=dip(lv))
             rows.append({k: str(v) for k, v in r.items()})
@@ -121,7 +121,7 @@ def test_report_and_cli(tmp_path, design, capsys):
     rows = make_rows(design, exposure_strong)
     text = A.report(rows, design)
     for part in ("1. Recall per L9 row", "2. Main effects", "3. ANOVA", "4. Noise", "5. Decision rule",
-                 "6. Predicted settings", "no row passes"):
+                 "6. Predicted settings", "7. Other responses", "no row passes"):
         assert part in text
     path = tmp_path / "responses.csv"
     with open(path, "w", newline="") as f:
@@ -130,3 +130,18 @@ def test_report_and_cli(tmp_path, design, capsys):
         w.writerows(rows)
     assert A.main(["--responses", str(path)]) == 0 and "ANOVA" in capsys.readouterr().out
     assert A.main(["--responses", str(tmp_path / "missing.csv")]) == 1
+
+
+def test_the_corrected_recall_is_the_default_and_the_old_one_is_optional(design):
+    rows = make_rows(design, lambda lv, s: -0.05)                      # wide recall 1.0, corrected ~0
+    assert A.row_table(rows)[0]["mean"] == pytest.approx(-0.05)
+    assert A.row_table(rows)[0]["sn"] == pytest.approx(A.sn_larger([0.0]))   # below 0: the floor
+    assert A.row_table(rows, "recall")[0]["mean"] == 1.0
+    assert "wide window" in A.report(rows, design, "recall")
+
+
+def test_level_means_of_another_response(design):
+    rows = make_rows(design, exposure_strong, natural=lambda lv, s: 30.0 if lv["B"] == "12" else 20.0)
+    m = A.level_means(rows, design, "natural_rate")
+    assert m["B"] == {"5": 20.0, "8": 20.0, "12": 30.0}
+    assert len({round(v, 6) for v in m["C"].values()}) == 1            # balanced: no effect on C
