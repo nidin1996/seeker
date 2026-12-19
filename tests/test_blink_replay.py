@@ -17,10 +17,10 @@ NATURAL = [T0 + 2 + 2 * i for i in range(24)]          # deep blinks every 2 s i
 
 
 def ear_series(cue_depth=0.18, natural_depth=0.40, wobble=0.01, extra_dips=()):
-    """Open 0.25 with a slow wobble; 3-frame dips at natural blinks, cues (+0.25 s reaction) and
+    """Open 0.25 with a slow wobble; 3-frame dips at natural blinks, cues (+0.5 s reaction) and
     any extra times."""
     out = []
-    dips = [(t, natural_depth) for t in NATURAL] + [(c + 0.25, cue_depth) for c in CUES] \
+    dips = [(t, natural_depth) for t in NATURAL] + [(c + 0.5, cue_depth) for c in CUES] \
         + [(t, cue_depth) for t in extra_dips]
     for i in range(int(200 * FPS)):
         t = T0 + i / FPS
@@ -80,10 +80,11 @@ def test_guard_rejects_unstable_natural_rate_and_too_many_extras():
 
 
 def test_aggregate_per_condition_and_a_setting_that_counts_wobble_fails():
-    calm = {"tp": 20, "fn": 5, "fp": 10, "cued_min": 1.0, "natural_n": 20.0, "natural_min": 1.0}
+    calm = {"corr": 0.7, "tp": 20, "fn": 5, "fp": 10, "cued_min": 1.0, "natural_n": 20.0, "natural_min": 1.0}
     noisy = {**calm, "fp": 60}
     a = B.aggregate([("N1", calm), ("N2", calm)])
-    assert a["recall"] == {"N1": 0.8, "N2": 0.8} and a["worst"] == 0.8 and a["guard"]
+    assert a["wide"] == {"N1": 0.8, "N2": 0.8} and a["guard"]
+    assert a["recall"] == pytest.approx({"N1": 0.7, "N2": 0.7}) and a["worst"] == pytest.approx(0.7)
     b = B.aggregate([("N1", calm), ("N2", noisy)])
     assert b["extra_ratio"] == pytest.approx(35 / 20) and not b["guard"]
 
@@ -100,10 +101,10 @@ def test_evaluate_ranks_and_suggests_without_writing_config(tmp_path, capsys, mo
     out = tmp_path / "replay.csv"
     assert B.main([], runs=runs, cfg=cfg, out_path=out) == 0
     text = capsys.readouterr().out
-    assert "current config" in text and "Suggested (not written): fixed k 0.88" in text
+    assert "study config replayed vs live" in text and "current config" in text and "Suggested (not written): fixed k 0.88" in text
     assert "k: 0.88" in text and before.read_text() == "detectors: {}\n"
     rows = out.read_text().splitlines()
-    assert rows[0].startswith("name,part,recall_N1") and len(rows) == 1 + 4 * (2 + 3)  # live, current, 3 grid
+    assert rows[0].startswith("name,part,recall_N1") and len(rows) == 1 + 4 * (3 + 3)  # live, study, current, 3 grid
 
 
 def test_config_diff_names_only_what_changes():
@@ -111,3 +112,13 @@ def test_config_diff_names_only_what_changes():
     assert B.config_diff(cur, {**cur, "adaptive": False, "k": 0.88}) == {"adaptive": False, "k": 0.88}
     assert B.config_diff(cur, {**cur, "adaptive": True, "k_range": (0.8, 0.92)}) == {"k_range": (0.8, 0.92)}
     assert B.config_diff(cur, {**cur, "adaptive": True, "k_range": (0.6, 0.92)}) == {}
+
+
+def test_blinks_away_from_the_reaction_window_give_wide_recall_but_no_corrected_recall():
+    flat = [(t, 0.25) for t, _ in ear_series()]
+    lucky = session(flat, detected=[(c + 0.05, "blink") for c in CUES])      # too early for a reaction
+    real = session(flat, detected=[(c + 0.5, "blink") for c in CUES])
+    a = B.aggregate([("N1", B.score_run(B.Run("N1", 2, lucky), None))])
+    b = B.aggregate([("N1", B.score_run(B.Run("N1", 2, real), None))])
+    assert a["wide"]["N1"] == b["wide"]["N1"] == 1.0
+    assert a["recall"]["N1"] < 0 and b["recall"]["N1"] == 1.0
