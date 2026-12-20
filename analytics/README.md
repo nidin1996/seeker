@@ -13,7 +13,6 @@ cd ~/seeker && source .seeker/bin/activate
 | [`camera_warmup.py`](camera_warmup.py) | How long until the camera gives a usable frame? | ✅ done |
 | [`signals.py`](signals.py) | Raw per-frame numbers + health every 10 s (see [signals results](#signalspy-per-frame-raw-values-and-health)) | ✅ done |
 | `tracker.pipeline --compare-detectors` | What do the detectors cost in fps, CPU and memory? (see [OpenCV results](#opencv-detector-cost-and-threads)) | ✅ done |
-| [`labels.py`](labels.py) | Ground truth from hotkeys during real sessions (optional) | ✅ done |
 | [`protocol.py`](protocol.py) | Scripted test runs (`protocols/*.yaml`: presence, look_away, blink) that write their own ground truth; beep steps write an instant label per beep | ✅ done |
 | [`metrics.py`](metrics.py) | Precision / recall / F1, latency, false alarms per hour, cost (see [presence score](#presence-score-metricspy--reportpy)) | ✅ done |
 | [`tune.py`](tune.py) | Replay logged signals with other settings and suggest values (blink: k × smoothing); never writes config | ✅ done |
@@ -537,7 +536,8 @@ Offline replay over both runs: 15 closures of 2–4 s and 6 looks down. The rule
 ### Renamed to perclos (2026-12-08)
 The detector is now `tracker/detectors/perclos.py` (config `detectors.perclos`), and the protocol is `analytics/protocols/perclos.yaml`. The dormant event logic is gone: threshold, re-arm, cooldown and the closure > 1 s rule. What it logs is unchanged (`perclos` once a second, `closure_ms` per closure > 500 ms), but under detector `perclos`. Older rows (sessions up to 14) are under `drowsy`, and protocol runs 9 and 11 are named `drowsy`.
 
-## Minute summaries: long-term data (2026-12-08)
+## Minute summaries: long-term data (2026-12-08; removed 2026-12-20)
+**Removed on 2026-12-20** with the hotkey labeller (`labels.py`): the project is now limited to detectors and pipeline analysis, and long-term tracking may become a separate project. The `minute_summaries` rows already written stay in the database. The notes below are kept as a record.
 Raw `signals` are deleted after 14 days, and Seeker is meant to collect head-movement and blink data over weeks. So `analytics/summaries.py` keeps one row per minute with a face in `minute_summaries`, **never deleted**. Each row holds head pose (yaw/pitch/roll median, 10th and 90th percentile), head speed, look_away count and seconds, blink count and median duration, PERCLOS mean/max and closures.
 - **Built from the database, not the live frames:** the live tracker and the backfill share one code path, and the live tracker recomputes the last 15 minutes once a minute, so look_aways still open get their final length.
 - **Head speed:** deg/s between consecutive seconds, on per-second mean yaw and pitch. Taken frame to frame, it read ~9°/s while sitting still, because head-pose jitter is ~1.7° per frame. On per-second means: ~2.2°/s in the protocol sessions, ~4.2°/s in the 36-min work session (10).
