@@ -479,7 +479,7 @@ def main(argv=None) -> int:
     scores = score_all(data, cfg) if data.labels or data.instants else []
     if not scores:
         print(f"session {args.session_id} has no labels to score: run a protocol "
-              "(python -m analytics.protocol presence | look_away | blink) or use analytics.labels", file=sys.stderr)
+              "(python -m analytics.protocol presence | look_away | blink)", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(scores, indent=2))
