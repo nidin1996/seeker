@@ -29,9 +29,10 @@ pipeline:
   # Raise it only if a detector no longer fits 1000/fps ms. Details: analytics/README.md
   opencv_threads: 1
   # Fast eye path (own thread): EAR for blinks, which last 100-400 ms and need >= 15 fps.
-  # With exposure_dynamic_framerate off the camera gives ~28.7 fps, so 15 now gets evenly
-  # spaced frames; the Part C study tunes the rate.
-  eye_fps: 15
+  # 28 = every frame the camera gives (~28.7 fps with exposure_dynamic_framerate off). Was 15
+  # until 2026-12-20: blink detection matters more than CPU (soft budget 200% of one core).
+  # The counted blink rate rises with eye_fps, so don't compare rates across that date.
+  eye_fps: 28
 
 stream:
   fps: 5            # MJPEG debug view only; half the pipeline rate saves CPU
