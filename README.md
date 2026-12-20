@@ -4,11 +4,10 @@
 
 A head position and blink rate monitor for cognitive analysis while working constantly on screen. It is a self-insight tool that can be extended to understand human cognition in a world where screens are a big part of work life. The idea stems from my own observation that my head tilts to a certain angle and the blink rate changes rapidly depending on what's going on in my mind. 
 
-A webcam on a Raspberry Pi 4 detects when I'm at the desk, when I look away, how often I blink, and the head's yaw, pitch, and roll. This can be used to expand the behavior pattern analysis. This can be extended into a behavioral science project. A brief overview of the project.
+A webcam on a Raspberry Pi 4 detects when I'm at the desk, when I look away, how often I blink, and the head's yaw, pitch, and roll. This project covers the detectors and the pipeline analysis for different camera setups; long-term tracking of behaviour patterns is left for a separate project.
 
 - **Everything stays on the device:** frames live only in memory and are never saved. Only numbers are stored, in a local SQLite file.
 - **Any webcam:** settings come from a measured profile per machine and camera, not hard-coded values.
-- **Neutral:** reports compare me with my own baseline, never with a "normal" score.
 
 ## Status
 | Part | Goal | Status |
@@ -16,7 +15,6 @@ A webcam on a Raspberry Pi 4 detects when I'm at the desk, when I look away, how
 | A. Foundations | capture pipeline, presence, events, store, sessions | done |
 | B. Detectors | head pose, eyes and blinks | done |
 | C. Pipeline study | Analyzing the pipeline study for accurate blink rate, head jitter, and CPU usage based on the configuration of the camera | in progress |
-| D. Daily use | focus and hyperfocus, patterns of blink rate and head movement, dashboard | |
 
 ## Quick start
 ```bash
