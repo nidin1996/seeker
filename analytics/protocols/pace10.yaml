@@ -1,0 +1,11 @@
+# Pace exercise (Part C): evenly spaced beeps, 10 per minute, 106 s in total. Blink once at each
+# beep, otherwise blink as you like (holding blinks back is a cognitive load). Even beeps can be
+# anticipated, so the usual reaction window doesn't fit: analytics.studies.pipeline.pace scores it.
+name: pace10
+description: Blink once at each of 15 evenly spaced beeps (10 per minute).
+prepare_s: 10
+grace_s: 0.8
+steps:
+  - {say: "Look at the screen and blink normally", label: present, duration_s: 10, speak: "Blink normally"}
+  - {say: "Blink ONCE at each beep. Otherwise blink as you like.", label: present, beeps: 15, gap_s: [6, 6], beep_label: blink,
+     speak: "Blink once at each beep"}
